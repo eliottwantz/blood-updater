@@ -1,0 +1,157 @@
+/// Where an update is on its way, kept on disk so that a crash or a power cut at any point can be picked up from.
+///
+/// Everything is in one hidden folder beside the app, on the same disk, which the app can be exchanged with in one step:
+///
+/// - `state.json`: the step it's at. Without it there's no update, whatever else is there.
+/// - `other`: the version that isn't in the app's place: the next one before the exchange, the previous one after it.
+///   Its name doesn't end in `.app`, so that macOS never opens it.
+/// - `data`: copies of the app's data files from before the new version's first start.
+/// - `proved`: the new version showed a window or quit normally.
+/// - `relaunch`: open the app again after the exchange, with these arguments.
+/// - `after`: the data files of a version that was undone, in case something in them is missed.
+///
+/// Which version is in the app's place is always read from the app itself. So a step that was cut short is either still
+/// to do or done, and never half done.
+namespace updater
+
+@derive(Copy, Eq, Show, std.Json)
+priv enum Phase {
+    /// `other` is a checked new version, which waits for the app to quit.
+    Ready
+    /// The exchange is being done.
+    Swapping
+    /// The new version is in place, and `other` is the previous one. It has yet to prove itself.
+    Trial
+    /// It didn't, and the previous one is being put back.
+    Undoing
+}
+
+@derive(std.Json)
+priv struct State {
+    phase: Phase
+    version: str
+    from: str
+    /// Of the new version, after `pack`.
+    sha256: str
+    /// How often the new version was started, and the start of the Mac it was last in.
+    starts: u64 = 0
+    boot: str = ""
+    /// How often putting it in place failed.
+    tries: u64 = 0
+}
+
+/// Where one copy of the app is.
+pub struct Place { priv app: str, priv exe: str, priv parent: str, priv dir: str }
+
+pub fn Place.other(p: Place) -> str { "${p.dir}/other" }
+pub fn Place.data(p: Place) -> str { "${p.dir}/data" }
+pub fn Place.after(p: Place) -> str { "${p.dir}/after" }
+pub fn Place.proved(p: Place) -> str { "${p.dir}/proved" }
+pub fn Place.relaunch(p: Place) -> str { "${p.dir}/relaunch" }
+pub fn Place.state(p: Place) -> str { "${p.dir}/state.json" }
+
+/// The place of the app `exe` is the program of, or `None` when it isn't in an app.
+priv fn place_of(exe: str, uid: u32) -> Option<Place> {
+    let macos = std.path.parent(exe) ?? return .None
+    let contents = std.path.parent(macos) ?? return .None
+    let app = std.path.parent(contents) ?? return .None
+    let parent = std.path.parent(app) ?? return .None
+    if !macos.ends_with("/Contents/MacOS") || !app.ends_with(".app") { return .None }
+    let names = app.split("/")
+    let last = names[names.len() - 1].clone()
+    // One for each user: what another one left there can't be changed.
+    let dir = std.path.join(parent, ".$last.update-$uid")
+    .Some(Place { app: move app, exe: exe.clone(), parent: move parent, dir: move dir })
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Removes what's no longer needed. What can't be removed now is removed the next time.
+priv fn drop_path(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(path) ?? () }
+
+priv fn load_state(p: Place) -> Option<State> needs { std.sys.Fs, Mac } {
+    if Mac.is_ours(p.dir) == 0 { return .None }
+    let text = std.sys.Fs.read_text(p.state()) ?? return .None
+    let s: State = std.json.decode<State>(text) ?? return .None
+    .Some(move s)
+}
+
+/// Writes it for good: once this returns, a power cut doesn't undo it.
+priv fn save_state(p: Place, s: State) needs { std.sys.Fs } fails { Error } {
+    try { std.sys.Fs.write(p.state(), std.bytes.of_str(std.json.encode(s)))? } catch { e => fail io(e) }
+}
+
+/// Forgets the update. The state goes first: without it, the rest means nothing.
+priv fn clear_state(p: Place) needs { std.sys.Fs } {
+    drop_path(p.state())
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(p.dir)) ?? ()
+    drop_path(p.other())
+    drop_path(p.data())
+    drop_path(p.proved())
+}
+
+const LOCK_S: i64 = 20
+
+priv fn lock_state(p: Place) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try { std.sys.Fs.lock_path_within(p.state(), std.time.seconds(LOCK_S))? } catch { e => fail io(e) }
+}
+
+/// Makes the hidden folder, and refuses one that somebody else could change.
+priv fn make_place(p: Place) needs { std.sys.Fs, Mac } fails { Error } {
+    if !there(p.dir) {
+        try { std.sys.Fs.make_dir_all(p.dir)? } catch { e => fail io(e) }
+        let _ = Mac.set_mode(p.dir, 493)
+    }
+    if Mac.is_ours(p.dir) == 0 { fail .File { why: "${p.dir} belongs to somebody else" } }
+}
+
+// ---- What's remembered between updates
+
+/// The updater's own notes about one user's choices, in the user's Library.
+@derive(std.Json)
+priv struct Memory {
+    /// The version that was undone last. It's never offered again.
+    undone: str = ""
+    /// What the app hasn't been told yet.
+    news: Option<News> = .None
+    skipped: str = ""
+    later: str = ""
+    later_until: i64 = 0
+    checked: i64 = 0
+}
+
+/// Something that happened to an update while the app wasn't open.
+@derive(Eq, Show, std.Json)
+pub enum News {
+    /// This version didn't start well, so the one before was put back.
+    Undone { version: str }
+    /// This version couldn't be put in place.
+    Failed { version: str, why: str }
+}
+
+/// A sentence to show.
+pub fn News.say(n: News) -> str {
+    match n {
+        .Undone { version } => "Version $version didn't start, so the previous version was put back."
+        .Failed { version, why } => "Version $version couldn't be installed. $why"
+    }
+}
+
+priv fn memory_at(cfg: Config) -> str needs { std.sys.Env } {
+    let dir = if cfg.notes.is_empty() { "${std.sys.Env.var("HOME") ?? ""}/Library/Application Support/${cfg.bundle_id}" } else { cfg.notes.clone() }
+    "$dir/updater.json"
+}
+
+priv fn recall(cfg: Config) -> Memory needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(memory_at(cfg)) ?? return Memory {}
+    std.json.decode<Memory>(text) ?? Memory {}
+}
+
+/// Changes the notes. Losing them is never worth stopping an update for.
+priv fn remember(cfg: Config, change: (mut Memory) -> ()) needs { std.sys.Fs, std.sys.Env } {
+    let at = memory_at(cfg)
+    std.sys.Fs.make_dir_all(std.path.parent(at) ?? return) ?? ()
+    let m = recall(cfg)
+    change(mut m)
+    std.sys.Fs.write(at, std.bytes.of_str(std.json.encode(m))) ?? ()
+}

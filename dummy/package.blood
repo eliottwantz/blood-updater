@@ -1,0 +1,13 @@
+/// A small app that updates itself, for the tests in `tests/`. What it does is in a file inside its bundle, so that one
+/// build can be packaged as many versions.
+Package {
+    name: "dummy"
+    version: "0.0.1"
+    src: "src"
+    entry: "dummy.main"
+    deps: [Dep { name: "blood-updater", caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["dm_*"]
+        macos: Link { c_sources: ["mac/dummy.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit"] }
+    }
+}

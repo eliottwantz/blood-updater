@@ -1,0 +1,119 @@
+/// An app as one run of bytes, which is the same on every Mac that has the same app: a tar archive with the files in
+/// order, and without times, owners or anything else that an installed copy could have different.
+///
+/// That's what a release's SHA-256 covers, so one check covers every file, whether the whole app was downloaded or
+/// made from the installed one and a patch.
+namespace updater
+
+/// No app of ours comes near it, and it keeps a mistake from filling the memory.
+pub const MAX_PACK: u64 = 2_000_000_000
+
+priv struct Leaf { path: str, kind: std.sys.FileKind }
+
+priv fn walk(root: str, under: str, mut out: Vec<Leaf>) needs { std.sys.Fs } fails { Error } {
+    let at = if under.is_empty() { root.clone() } else { "$root/$under" }
+    let all = try { std.sys.Fs.list_lossless(at)? } catch { e => fail io(e) }
+    if all.invalid.len() > 0 { fail .Refused { why: "a file in the app has a name that isn't text" } }
+    for e in all.entries {
+        let path = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
+        let is_dir = e.kind == std.sys.FileKind.Dir
+        out.push(Leaf { path: path.clone(), kind: e.kind })
+        if is_dir { walk(root, path, mut out)? }
+    }
+}
+
+priv fn bad_tar(e: tar.Error) -> Error { .Refused { why: "its archive is broken ($e)" } }
+
+priv fn read_file(at: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } { try { std.sys.Fs.read(at)? } catch { e => fail io(e) } }
+
+priv fn stat_of(at: str) -> std.sys.Stat needs { std.sys.Fs } fails { Error } { try { std.sys.Fs.stat(at)? } catch { e => fail io(e) } }
+
+priv fn put(mut w: tar.Writer, h: tar.Header, data: [u8], mut out: Vec<u8>) fails { Error } {
+    try { w.write_entry(h, data, mut out)? } catch { e => fail bad_tar(e) }
+}
+
+/// The app at `root` as one run of bytes.
+pub fn pack(root: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let leaves: Vec<Leaf> = []
+    walk(root, "", mut leaves)?
+    leaves.sort_by { a, b => a.path.cmp(b.path) }
+    let out: Vec<u8> = []
+    let w = tar.Writer.new()
+    for l in leaves {
+        let at = "$root/${l.path}"
+        match l.kind {
+            .Dir => put(mut w, tar.Header { mode: RUNS, ..tar.Header.dir(l.path) }, b"", mut out)?
+            .Symlink => {
+                let to = try { std.sys.Fs.read_link(at)? } catch { e => fail io(e) }
+                put(mut w, tar.Header { mode: RUNS, ..tar.Header.symlink(l.path, to) }, b"", mut out)?
+            }
+            .File => {
+                let mode = if runs(stat_of(at)?.mode.to_u32()) { RUNS } else { READS }
+                let data = read_file(at)?
+                if out.len() + data.len() > MAX_PACK { fail .Refused { why: "the app is too large" } }
+                put(mut w, tar.Header { mode, ..tar.Header.file(l.path, data.len()) }, data, mut out)?
+            }
+            .Other => fail .Refused { why: "${l.path} is neither a file, a folder nor a link" }
+        }
+    }
+    try { w.finish(mut out)? } catch { e => fail bad_tar(e) }
+    out
+}
+
+/// 0755 and 0644: the only modes files in an app have here.
+const RUNS: u32 = 493
+const READS: u32 = 420
+
+/// Whether anybody may run a file with this mode.
+priv fn runs(mode: u32) -> bool { mode & 73 != 0 }
+
+priv fn write_file(at: str, data: [u8], mode: u32) needs { std.sys.Fs, Mac } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(at, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data)?
+    // The mode asked for when a file is made loses what the user's umask takes away.
+    let _ = Mac.set_mode(at, mode)
+    // In order, not yet for good: the state that says there's an update is written for good after this.
+    std.sys.Fs.sync(fd, .Ordered)?
+}
+
+priv fn make_dir(at: str) needs { std.sys.Fs, Mac } fails { Error } {
+    try { std.sys.Fs.create_dir_mode(at, RUNS)? } catch { e => fail io(e) }
+    let _ = Mac.set_mode(at, RUNS)
+}
+
+/// Writes a packed app to `root`, which must not be there yet.
+pub fn unpack(data: [u8], root: str) needs { std.sys.Fs, Mac } fails { Error } {
+    let links: Vec<(str, str)> = []
+    let r = tar.Reader.with_options(tar.Options.extract())
+    r.push(data)
+    make_dir(root)?
+    let file: str = ""
+    let mode: u32 = READS
+    let body = std.bytes.Bytes.new()
+    loop {
+        let next = try { r.next()? } catch { e => fail bad_tar(e) }
+        match next {
+            .Entry { header: h } => {
+                let at = "$root/${h.path}"
+                file = ""
+                match h.kind {
+                    .Directory => make_dir(at)?
+                    // Last, so that nothing is ever written through one.
+                    .Symlink => links.push((move at, h.link.clone()))
+                    .Regular => {
+                        file = move at
+                        mode = if runs(h.mode) { RUNS } else { READS }
+                        body.clear()
+                    }
+                    .Hardlink => fail .Refused { why: "its archive has a kind of link that apps don't use" }
+                }
+            }
+            .Data { at, len } => body.push_bytes(r.buffer()[at..at + len])
+            .EntryEnd => if !file.is_empty() { try { write_file(file, body, mode)? } catch { e => fail io(e) } }
+            .End => break
+            .NeedMore => fail .Refused { why: "its archive is cut short" }
+        }
+    }
+    for l in links { try { std.sys.Fs.symlink(l.1, l.0)? } catch { e => fail io(e) } }
+}

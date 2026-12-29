@@ -1,0 +1,114 @@
+namespace updater
+
+priv fn statement(extra: str) -> Vec<u8> {
+    let sum = "a".repeat(64)
+    std.bytes.of_str("""
+        {"_type":"x","subject":[{"name":"App.tar.zst","digest":{"sha256":"$sum"}},{"name":"p","digest":{"sha256":"$sum"}}],"predicate":{"project":"github.com/a/b","version":"1.2.0","published_at":"2026-01-02T03:04:05Z","artifacts":[{"name":"App.tar.zst","url":"https://x/App.tar.zst","size":5}],"resources":[{"kind":"x-patch","asset":"p","url":"https://x/p"}],"extensions":{"develiott.com/updater":$extra}}}
+        """)
+}
+
+priv fn extra(file: str, patch: str, schema: u64) -> str {
+    let sum = "b".repeat(64)
+    """
+        {"schema":$schema,"bundle_id":"c.d","min_macos":"15.0","app":{"file":"$file","size":5,"pack_size":9,"pack_sha256":"$sum"},"patches":[{"file":"$patch","size":3,"from":"1.1.0","from_sha256":"$sum"}],"notes":[{"version":"1.1.0","text":"b"},{"version":"1.2.0","text":"c"},{"version":"1.0.0","text":"a"},{"version":"2.0.0","text":"d"}]}
+        """
+}
+
+test "reads what a release says" {
+    let r = read_release(statement(extra("App.tar.zst", "p", 1)))?
+    assert r.version == "1.2.0"
+    assert r.app.url == "https://x/App.tar.zst"
+    assert r.app.sha256 == "a".repeat(64)
+    assert r.patches[0].0.from == "1.1.0"
+    assert r.patches[0].1.url == "https://x/p"
+    let notes = r.notes_since("1.0.0")
+    assert notes.len() == 2
+    assert notes[0].text == "c"
+    assert notes[1].text == "b"
+}
+
+priv fn why(statement: [u8]) -> str { try { let _ = read_release(statement)?; "" } catch { e => e.say() } }
+
+test "refuses a release that isn't complete" {
+    assert why(statement(extra("Other.zst", "p", 1))).contains("doesn't list Other.zst")
+    assert why(statement(extra("App.tar.zst", "q", 1))).contains("doesn't list q")
+    assert why(statement(extra("App.tar.zst", "p", 2))).contains("later version of the updater")
+    assert why(statement("{}")).contains("doesn't say")
+    assert why(b"[]").contains("doesn't say")
+}
+
+test "compares versions as semver does" {
+    assert newer("1.10.0", "1.9.0")
+    assert newer("1.0.0", "1.0.0-beta.2")
+    assert newer("1.0.0-beta.10", "1.0.0-beta.2")
+    assert !newer("1.0.0+2", "1.0.0+1")
+    assert !newer("1.0.0", "1.0.0")
+    assert !newer("nonsense", "1.0.0")
+    assert !newer("2.0.0", "")
+}
+
+test "finds the latest version in GitHub's list" {
+    let list = """
+        [{"tag_name":"v1.2.0","assets":[{"name":"packslip.sigstore.json","browser_download_url":"b"}]},
+        {"tag_name":"v1.3.0-beta.1","assets":[{"name":"packslip.sigstore.json","browser_download_url":"c"}]},
+        {"tag_name":"v1.4.0","draft":true,"assets":[{"name":"packslip.sigstore.json","browser_download_url":"d"}]},
+        {"tag_name":"v1.5.0","assets":[]},{"tag_name":"nightly","assets":[]}]
+        """
+    assert latest_listed(list) == Option.Some("c")
+    assert latest_listed("[]") == Option<str>.None
+    assert latest_listed("oops") == Option<str>.None
+}
+
+test "knows where an app is" {
+    let p = place_of("/Applications/My App.app/Contents/MacOS/My", 501) ?? return assert false
+    assert p.app == "/Applications/My App.app"
+    assert p.dir == "/Applications/.My App.app.update-501"
+    assert place_of("/usr/local/bin/tool", 501) is .None
+    assert place_of("/a/b/Contents/MacOS/x", 501) is .None
+    assert place_of("/A.app/Contents/Helpers/x", 501) is .None
+}
+
+test "packs and unpacks an app the same way twice" {
+    provide { std.sys.Host, Mac } {
+        let t = std.r#test.TempDir.with_prefix("blood-updater")?
+        defer std.r#test.TempDir.close(move t)?
+        let a = t.join("a")?
+        std.sys.Fs.make_dir_all("$a/Contents/MacOS")?
+        std.sys.Fs.make_dir_all("$a/Contents/Empty")?
+        std.sys.Fs.write("$a/Contents/MacOS/x", b"program".to_vec())?
+        let _ = Mac.set_mode("$a/Contents/MacOS/x", 448)
+        std.sys.Fs.write("$a/Contents/none", [])?
+        std.sys.Fs.write("$a/Contents/${"long ".repeat(40)}é", b"1".to_vec())?
+        std.sys.Fs.symlink("MacOS/x", "$a/Contents/link")?
+        let one = pack(a)?
+        unpack(one, t.join("b")?)?
+        assert pack(t.join("b")?)? == one
+        assert std.sys.Fs.read_link("${t.join("b")?}/Contents/link")? == "MacOS/x"
+        assert std.sys.Fs.stat("${t.join("b")?}/Contents/MacOS/x")?.mode.to_u32() & 511 == 493
+        let c = t.join("c")?
+        assert (try { unpack(one[0..one.len() / 2], c)?; "" } catch { e => e.say() }).contains("refused")
+    }
+}
+
+/// An archive with one entry that isn't a file inside the app.
+priv fn archive(h: tar.Header) -> Vec<u8> fails { tar.Error } {
+    let out: Vec<u8> = []
+    let w = tar.Writer.with_options(tar.Options.raw())
+    w.write_entry(h, b"", mut out)?
+    w.write_entry(tar.Header.file("sub/x", 0), b"", mut out)?
+    w.finish(mut out)?
+    out
+}
+
+test "never writes outside the app" {
+    provide { std.sys.Host, Mac } {
+        let t = std.r#test.TempDir.with_prefix("blood-updater")?
+        defer std.r#test.TempDir.close(move t)?
+        let cases = [tar.Header.file("../out", 0), tar.Header.file("/tmp/blood-updater-out", 0), tar.Header.symlink("sub", "/tmp"), tar.Header.symlink("sub", "../.."), tar.Header.hardlink("sub", "/etc/hosts")]
+        for i in 0..cases.len() {
+            let (data, to) = (archive(cases[i])?, t.join("$i")?)
+            assert (try { unpack(data, to)?; "" } catch { e => e.say() }).contains("refused")
+            assert !there(t.join("out")?)
+        }
+    }
+}

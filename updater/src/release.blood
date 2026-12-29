@@ -1,0 +1,157 @@
+/// What a release says about itself, once its signature is known to be good.
+///
+/// packslip's statement lists every file with its SHA-256. The part under `develiott.com/updater` is ours: which file
+/// is the whole app, which ones are patches and from which version, and the notes. It's covered by the same signature.
+namespace updater
+
+pub const EXTENSION: str = "develiott.com/updater"
+/// The shape of that part. An app that doesn't know a later one says so rather than guessing.
+pub const SCHEMA: u64 = 1
+pub const MANIFEST: str = "packslip.sigstore.json"
+const MAX_MANIFEST: u64 = 4_000_000
+const MAX_DOWNLOAD: u64 = 1_000_000_000
+
+/// What changed in one version, in Markdown.
+@derive(Eq, Show, std.Json)
+pub struct Note { pub version: str, pub text: str }
+
+/// The app after `pack`.
+@derive(Eq, Show, std.Json)
+pub struct Packed { pub file: str, pub size: u64, pub pack_size: u64, pub pack_sha256: str }
+
+/// A patch: what it starts from, as well as the bytes to download.
+@derive(Eq, Show, std.Json)
+pub struct Patch { pub file: str, pub size: u64, pub from: str, pub from_sha256: str }
+
+/// Our part of the statement.
+@derive(Eq, Show, std.Json)
+pub struct Extra {
+    pub schema: u64
+    pub bundle_id: str
+    pub min_macos: str
+    pub app: Packed
+    pub patches: Vec<Patch> = []
+    pub notes: Vec<Note> = []
+}
+
+@derive(std.Json) priv struct Digest { sha256: str }
+@derive(std.Json) priv struct Subject { name: str, digest: Digest }
+@derive(std.Json) priv struct Artifact { name: str, url: str = "", size: u64 = 0 }
+@derive(std.Json) priv struct Resource { asset: str = "", url: str = "" }
+
+/// A file to download.
+@derive(Eq, Show)
+pub struct Remote { pub url: str, pub size: u64, pub sha256: str }
+
+/// A release that's signed by the app's key, and is for the app.
+@derive(Eq, Show)
+pub struct Release {
+    pub version: str
+    pub published: str
+    pub bundle_id: str
+    pub min_macos: str
+    pub app: Remote
+    pub pack_size: u64
+    pub pack_sha256: str
+    pub patches: Vec<(Patch, Remote)>
+    pub notes: Vec<Note>
+}
+
+/// How two versions compare, or `None` when one isn't a version. Of versions with only another build, neither is newer.
+pub fn compare(a: str, b: str) -> Option<Ordering> {
+    let x = semver.Version.parse(a) ?? return .None
+    let y = semver.Version.parse(b) ?? return .None
+    .Some(x.cmp_precedence(y))
+}
+
+pub fn newer(a: str, than: str) -> bool { compare(a, than) == Option.Some(Ordering.Greater) }
+
+priv fn is_sha256(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for c in s.chars() { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false } }
+    true
+}
+
+/// The statement in `bundle`, if the app's key signed it for the app's project.
+pub fn check_bundle(bundle: [u8], key: str, project: str) -> Vec<u8> needs { Mac } fails { Error } {
+    // What's signed is written in base64 in the bundle, so it's never larger than that.
+    let out: Vec<u8> = Vec.filled(bundle.len(), 0u8)
+    let len: [u64; 1] = [0]
+    match Mac.open(bundle, key, project, mut out, mut len) {
+        0 => {}
+        1 => fail .Blocked { why: .Setup }
+        3 => fail .Refused { why: "it isn't signed with this app's key" }
+        4 => fail .Refused { why: "it's for another app" }
+        _ => fail .Refused { why: "its signature can't be read" }
+    }
+    out.truncate(len[0])
+    out
+}
+
+/// Reads a statement that `check_bundle` returned.
+pub fn read_release(statement: [u8]) -> Release fails { Error } {
+    try { read(statement)? } catch {
+        std.json.Bad { .. } => fail .Refused { why: "it doesn't say what an update needs to" }
+        _ => ?
+    }
+}
+
+priv fn read(statement: [u8]) -> Release fails { Error, std.json.Bad } {
+    let top = std.json.Cursor.new(statement)
+    let said = top.field("predicate")?
+    let extra = said.field("extensions")?.field(EXTENSION)?
+    let schema = extra.field("schema")?.as_u64()?
+    if schema != SCHEMA { fail Error.Refused { why: "it's for a later version of the updater" } }
+    let e = extra.decode<Extra>()?
+    let version = said.field("version")?.as_str()?
+    if compare(version, version) is .None { fail Error.Refused { why: "its version can't be read" } }
+
+    let subjects = top.field("subject")?.decode<Vec<Subject>>()?
+    let files: Vec<Artifact> = said.field("artifacts")?.decode<Vec<Artifact>>()?
+    if said.opt_field("resources")? is .Some(c) {
+        for r in c.decode<Vec<Resource>>()? { if !r.asset.is_empty() { files.push(Artifact { name: r.asset.clone(), url: r.url.clone() }) } }
+    }
+    let app = remote(files, subjects, e.app.file, e.app.size)?
+    if !is_sha256(e.app.pack_sha256) || e.app.pack_size == 0 || e.app.pack_size > MAX_PACK { fail Error.Refused { why: "it doesn't say what the app should be" } }
+    let patches: Vec<(Patch, Remote)> = []
+    for p in e.patches { patches.push((p.clone(), remote(files, subjects, p.file, p.size)?)) }
+    Release {
+        version: move version
+        published: said.str_or("published_at", "")?
+        bundle_id: e.bundle_id.clone(), min_macos: e.min_macos.clone()
+        app: move app, pack_size: e.app.pack_size, pack_sha256: e.app.pack_sha256.clone()
+        patches: move patches, notes: e.notes.clone()
+    }
+}
+
+/// The signed address and SHA-256 of a file.
+priv fn remote(files: Vec<Artifact>, subjects: Vec<Subject>, name: str, size: u64) -> Remote fails { Error } {
+    if size == 0 || size > MAX_DOWNLOAD { fail .Refused { why: "the size of $name isn't right" } }
+    for f in files {
+        if f.name != name || f.url.is_empty() { continue }
+        for s in subjects { if s.name == name && is_sha256(s.digest.sha256) { return Remote { url: f.url.clone(), size, sha256: s.digest.sha256.clone() } } }
+    }
+    fail .Refused { why: "it doesn't list $name" }
+}
+
+/// The notes of every version after `since`, the newest first.
+pub fn Release.notes_since(r: Release, since: str) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in r.notes { if newer(n.version, since) && !newer(n.version, r.version) { out.push(n.clone()) } }
+    out.sort_by { a, b => compare(b.version, a.version) ?? Ordering.Equal }
+    out
+}
+
+/// Whether this Mac's macOS is new enough for `min`, such as `15.0`.
+priv fn runs_here(min: str) -> bool needs { Mac } {
+    let n: [u32; 3] = [0, 0, 0]
+    let i: u64 = 0
+    for part in min.split(".") {
+        if i == 3 { return false }
+        let x = std.num.parse_u64(part) ?? return false
+        if x > 10_000 { return false }
+        n[i] = x.to_u32()
+        i += 1
+    }
+    Mac.macos_at_least(n[0], n[1], n[2]) == 1
+}

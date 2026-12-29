@@ -1,2 +1,24 @@
 [tools]
 "github:anomalyco/blood" = "0.0.25"
+
+[tasks.check]
+description = "Check types and style"
+run = ["blood check", "blood lint"]
+
+[tasks.build]
+description = "Build the release command and the dummy app the tests update"
+run = ["blood build release.main -o build/release", "blood build dummy.main -o build/dummy"]
+
+[tasks.test]
+description = "Test the parts, without running an app"
+run = "blood test"
+
+[tasks."test:checker"]
+description = "Test the signature checker, and that the prebuilt one matches its source"
+dir = "checker"
+run = ["cargo test --quiet --no-default-features", "./build.sh --check"]
+
+[tasks."test:apps"]
+description = "Update a dummy app for real, in every way that can go wrong, or some of them: mise run test:apps Undoes"
+depends = ["build"]
+run = "python3 tests/run.py"

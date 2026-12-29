@@ -5,3 +5,4 @@ target/
 # Signing keys never belong here.
 *.key
 *.p12
+__pycache__/

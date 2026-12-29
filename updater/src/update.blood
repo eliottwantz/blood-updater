@@ -1,0 +1,202 @@
+/// Looking for an update, getting it, and having it put in place. Everything here can take a while, so call it from a
+/// task and not from the one that draws. `watch.blood` does all of it on its own schedule.
+namespace updater
+
+/// How to look.
+@derive(Copy)
+pub struct Look {
+    /// The user asked: offers a version they skipped or put off too.
+    pub asked: bool = false
+    /// Offers versions such as 1.3.0-beta.1 too. Only with `Feed.GitHub`.
+    pub beta: bool = false
+}
+
+pub enum Found {
+    /// This is the latest version, or the only later one was undone, skipped or put off.
+    Nothing
+    Update { release: Release }
+    /// There's a later version, which needs a later macOS than this one.
+    NeedsMacos { version: str, macos: str }
+}
+
+const RELEASES_MAX: u64 = 8_000_000
+/// What an update may leave free, for the app's own data and the copies of it.
+const SPARE: u64 = 50_000_000
+
+/// Downloads something. `more` hears how many bytes there are, and answers whether to go on.
+priv fn fetch(url: str, max: u64, more: (u64) -> bool) -> Vec<u8> needs { Mac } fails { Error } {
+    let f = Mac.fetch(url, max)
+    defer Mac.fetch_end(f)
+    loop {
+        match Mac.fetch_wait(f, 100) {
+            0 => if !more(Mac.fetch_got(f)) { fail .Stopped }
+            1 => break
+            _ => {
+                let b = room()
+                let n = Mac.fetch_why(f, mut b)
+                fail .Network { why: text(b, n).trim_matches(".") }
+            }
+        }
+    }
+    let out: Vec<u8> = Vec.filled(Mac.fetch_got(f), 0u8)
+    Mac.fetch_read(f, mut out)
+    out
+}
+
+@derive(std.Json) priv struct Listed { tag_name: str, draft: bool = false, assets: Vec<Asset> = [] }
+@derive(std.Json) priv struct Asset { name: str, browser_download_url: str }
+
+/// The manifest of the latest version in GitHub's list of releases, beta or not.
+pub fn latest_listed(list: str) -> Option<str> {
+    let all: Vec<Listed> = std.json.decode<Vec<Listed>>(list) ?? return .None
+    let best: str = ""
+    let at: Option<str> = .None
+    for r in all {
+        let version = r.tag_name.trim_matches("v")
+        if r.draft || compare(version, version) is .None || (!best.is_empty() && !newer(version, best)) { continue }
+        for a in r.assets { if a.name == MANIFEST { best = version.clone(); at = .Some(a.browser_download_url.clone()) } }
+    }
+    at
+}
+
+priv fn manifest_url(cfg: Config, beta: bool) -> str needs { Mac } fails { Error } {
+    if cfg.feed is .Url { at } { return at.clone() }
+    let repo = std.text.strip_prefix(cfg.project, "github.com/") ?? fail .Blocked { why: .Setup }
+    if !beta { return "https://github.com/$repo/releases/latest/download/$MANIFEST" }
+    let list = fetch("https://api.github.com/repos/$repo/releases?per_page=30", RELEASES_MAX) { _ => true }?
+    latest_listed(std.text.from_utf8_lossy(list)) ?? fail .Network { why: "there's no release yet" }
+}
+
+priv fn Updater.usable(u: Updater) -> Place needs { Mac } fails { Error } {
+    if u.blocked is .Some(why) { fail .Blocked { why } }
+    // Not at the start of the app, as it takes a few milliseconds.
+    let team = self_team()
+    if !team.is_empty() && u.cfg.signer != (Signer.Team { id: team.clone() }) { fail .Blocked { why: .Setup } }
+    let .Some(p) = u.place else { fail .Blocked { why: .Development } }
+    p.clone()
+}
+
+/// Looks for a later version.
+pub fn Updater.check(u: Updater, look: Look) -> Found needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Mac } fails { Error } {
+    let _ = u.usable()?
+    let bundle = fetch(manifest_url(u.cfg, look.beta)?, MAX_MANIFEST) { _ => true }?
+    let r = read_release(check_bundle(bundle, u.cfg.key, u.cfg.project)?)?
+    if r.bundle_id != u.cfg.bundle_id { fail .Refused { why: "it's for another app" } }
+    let now = std.time.wall_ns() / 1_000_000_000
+    remember(u.cfg) { mut m => m.checked = now }
+    // Never an older one, even signed: somebody could serve an old release to bring back a hole that was fixed.
+    if !newer(r.version, u.cfg.version) { return .Nothing }
+    let m = recall(u.cfg)
+    if !m.undone.is_empty() && !newer(r.version, m.undone) { return .Nothing }
+    if !look.asked && (r.version == m.skipped || (r.version == m.later && now < m.later_until)) { return .Nothing }
+    if !runs_here(r.min_macos) { return .NeedsMacos { version: r.version.clone(), macos: r.min_macos.clone() } }
+    .Update { release: move r }
+}
+
+/// Checks what was downloaded against the size and SHA-256 that were signed.
+priv fn get(r: Remote, more: (u64) -> bool) -> Vec<u8> needs { Mac } fails { Error } {
+    let data = fetch(r.url, r.size, more)?
+    if data.len() != r.size { fail .Refused { why: "it isn't as large as it should be" } }
+    if sha256(data) != r.sha256 { fail .Refused { why: "it isn't what was signed" } }
+    data
+}
+
+/// The packed new version, from a whole download.
+priv fn whole(r: Release, more: (u64) -> bool) -> Vec<u8> needs { Mac } fails { Error } {
+    let data = get(r.app, more)?
+    let out = try { std.compress.zstd.decompress(data, r.pack_size)? } catch { _ => fail Error.Refused { why: "its archive is broken" } }
+    if out.len() != r.pack_size || sha256(out) != r.pack_sha256 { fail .Refused { why: "its files aren't what was signed" } }
+    out
+}
+
+/// Downloads a release, checks it, and has it put in place once every copy of the app is closed. The app that runs
+/// isn't touched. `more` hears how many bytes of how many there are, and answers whether to go on.
+pub fn Updater.install(u: Updater, r: Release, more: (u64, u64) -> bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } fails { Error } {
+    let p = u.usable()?
+    if !newer(r.version, u.cfg.version) { fail .Refused { why: "it isn't a later version" } }
+    make_place(p)?
+    u.settle()
+    if load_state(p) is .Some(s) && s.phase != Phase.Ready { fail .Unproven }
+    let work = "${p.dir}/work"
+    let lock = try { std.sys.Fs.lock_path_within(work, std.time.seconds(0))? } catch {
+        std.sys.IoError { kind, .. } if kind == std.sys.IoKind.TimedOut => fail .Busy
+        e => fail io(e)
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    // What a copy that was closed in the middle of this left.
+    drop_path(work)
+    defer drop_path(work)
+    let needs_bytes = r.pack_size + SPARE
+    if Mac.free_space(p.parent) < needs_bytes { fail .DiskFull { needs: needs_bytes } }
+
+    let packed = whole(r) { got => more(got, r.app.size) }?
+    try { std.sys.Fs.create_dir_mode(work, 448)? } catch { e => fail io(e) }
+    let app = "$work/app"
+    try {
+        unpack(packed, app)?
+        check_new(u.cfg, app, r.version, r.pack_sha256)?
+        probe(app, r.version)?
+        if !more(r.app.size, r.app.size) { fail Error.Stopped }
+        u.stage(p, app, r)?
+    } catch {
+        Error.DiskFull { .. } => fail .DiskFull { needs: needs_bytes }
+        _ => ?
+    }
+}
+
+/// Hands a checked new version over to the helper.
+priv fn Updater.stage(u: Updater, p: Place, app: str, r: Release) needs { std.sys.Fs, std.sys.Clock, Mac } fails { Error } {
+    let lock = lock_state(p)?
+    defer std.sys.Fs.Lock.release(move lock)
+    if load_state(p) is .Some(s) && s.phase != Phase.Ready { fail .Unproven }
+    clear_state(p)
+    try { std.sys.Fs.rename(app, p.other())? } catch { e => fail io(e) }
+    save_state(p, State { phase: .Ready, version: r.version.clone(), from: u.cfg.version.clone(), sha256: r.pack_sha256.clone() })?
+    start_helper(p)?
+}
+
+/// The version that's ready, and will be in place the next time the app opens.
+pub fn Updater.ready(u: Updater) -> Option<str> needs { std.sys.Fs, Mac } {
+    let .Some(p) = u.place else { return .None }
+    let .Some(s) = load_state(p) else { return .None }
+    if s.phase == Phase.Ready { .Some(s.version.clone()) } else { .None }
+}
+
+/// Has the app opened again, with `args`, once the update is in place. Then quit, as the user would.
+///
+/// If the app doesn't quit after all, say so with `stay`.
+pub fn Updater.relaunch(u: Updater, args: Vec<str>) needs { std.sys.Fs, Mac } fails { Error } {
+    let p = u.usable()?
+    if u.ready() is .None { fail .NotReady }
+    let others = programs_in(p.app).len()
+    if others > 0 { fail .OthersOpen { count: others } }
+    try { std.sys.Fs.write(p.relaunch(), std.bytes.of_str(std.json.encode(args)))? } catch { e => fail io(e) }
+}
+
+/// The app didn't quit, so it isn't opened again when it does later on.
+pub fn Updater.stay(u: Updater) needs { std.sys.Fs } { if u.place is .Some(p) { drop_path(p.relaunch()) } }
+
+/// Removes the previous version, once this one has shown that it works.
+pub fn Updater.settle(u: Updater) needs { std.sys.Fs, std.sys.Clock, Mac } {
+    let .Some(p) = u.place else { return }
+    if load_state(p) is .None || !there(p.proved()) { return }
+    let lock = lock_state(p) ?? return
+    defer std.sys.Fs.Lock.release(move lock)
+    if load_state(p) is .Some(s) && s.phase == Phase.Trial && there(p.proved()) { clear_state(p) }
+}
+
+/// What happened to an update since the app was last told, such as that it was undone. It's told once.
+pub fn Updater.news(u: Updater) -> Option<News> needs { std.sys.Fs, std.sys.Env } {
+    let news = recall(u.cfg).news.clone()
+    if news is .Some(_) { remember(u.cfg) { mut m => m.news = .None } }
+    news
+}
+
+/// Never offers this version again, unless the user asks. A later one is.
+pub fn Updater.skip(u: Updater, version: str) needs { std.sys.Fs, std.sys.Env } { remember(u.cfg) { mut m => m.skipped = version.clone() } }
+
+/// Doesn't offer this version for a while, unless the user asks.
+pub fn Updater.later(u: Updater, version: str, wait: std.time.Duration) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let until = (std.time.wall_ns() + wait.ns) / 1_000_000_000
+    remember(u.cfg) { mut m => m.later = version.clone(); m.later_until = until }
+}

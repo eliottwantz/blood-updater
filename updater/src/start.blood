@@ -1,0 +1,115 @@
+/// The start of the app: the first thing its `main` does.
+namespace updater
+
+/// One copy of the app, as far as updates go.
+pub struct Updater {
+    priv cfg: Config
+    priv place: Option<Place>
+    priv blocked: Option<Blocked>
+    priv trial: bool
+}
+
+/// What `main` has to do now.
+pub enum Start {
+    /// Go on, as always.
+    Go { updater: Updater }
+    /// Return this from `main`, without opening anything. This was the updater's helper, or a version that's being undone.
+    Exit { code: u8 }
+}
+
+/// Call this before anything else in `main`: before reading settings, opening a window or looking at arguments.
+/// It takes well under a millisecond when there's no update on its way.
+///
+///     let u = match updater.begin(config()) { .Go { updater } => updater, .Exit { code } => return code }
+///
+/// On the first start of a new version, it notes that. The version is good once its first window shows, once it quits
+/// normally, or once it calls `Updater.confirm`. If its first start ends before that, the next one puts the old
+/// version back, with the data files in `Config.data` as they were.
+pub fn begin(move cfg: Config) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, Mac } {
+    let args = std.os.args()
+    let helps = args.len() == 2 && args[0] == HELPER
+    if helps && args[1] == PROBE {
+        std.sys.Stdio.write_out(said_version(cfg.version)) ?? return .Exit { code: 1 }
+        return .Exit { code: 0 }
+    }
+    let found = find(cfg)
+    if helps {
+        if args[1] == INSTALL && found.0 is .Some(p) { run_helper(cfg, p) }
+        return .Exit { code: 0 }
+    }
+    let trial = false
+    if found.0 is .Some(p) {
+        match judge(p, args) {
+            .Undo => return .Exit { code: 0 }
+            .First => trial = true
+            .Usual => {}
+        }
+    }
+    .Go { updater: Updater { cfg: move cfg, place: found.0.clone(), blocked: found.1, trial } }
+}
+
+/// Where the app is, and why it can't update itself, if it can't.
+priv fn find(cfg: Config) -> (Option<Place>, Option<Blocked>) needs { Mac } {
+    let .Some(p) = place_of(self_path(), Mac.uid()) else { return (.None, .Some(.Development)) }
+    if p.app.contains("/AppTranslocation/") || (p.app.starts_with("/Volumes/") && Mac.can_write(p.parent) == 0) { return (.None, .Some(.NotMoved)) }
+    if compare(cfg.version, cfg.version) is .None || version_at(p.app) != cfg.version || info_of(p.app, "CFBundleIdentifier") != cfg.bundle_id { return (.None, .Some(.Setup)) }
+    if Mac.can_write(p.parent) == 0 || Mac.can_write(p.app) == 0 { return (.None, .Some(.ReadOnly)) }
+    if Mac.can_exchange(p.parent) == 0 { return (.None, .Some(.Disk)) }
+    (.Some(move p), .None)
+}
+
+@derive(Copy, Eq) priv enum Verdict { Usual, First, Undo }
+
+/// Decides what kind of start this is.
+priv fn judge(p: Place, args: Vec<str>) -> Verdict needs { std.sys.Fs, std.sys.Clock, Mac } {
+    if load_state(p) is .None { return .Usual }
+    // The app opens whatever goes wrong here.
+    let lock = lock_state(p) ?? return .Usual
+    defer std.sys.Fs.Lock.release(move lock)
+    judge_locked(p, args) ?? .Usual
+}
+
+priv fn judge_locked(p: Place, args: Vec<str>) -> Verdict needs { std.sys.Fs, Mac } fails { Error } {
+    let .Some(s) = load_state(p) else { return .Usual }
+    // The app is open now, whoever opened it. One that's left from before a power cut would open it out of nowhere.
+    drop_path(p.relaunch())
+    let here = version_at(p.app)
+    match s.phase {
+        .Undoing => {
+            // The power went after the exchange: only the data was left to do, before the app reads it.
+            if here == s.from { finish_undo(p); return .Usual }
+            if here != s.version { clear_state(p); return .Usual }
+            start_undo(p, s, args)?
+            return .Undo
+        }
+        .Ready | .Swapping if here == s.from => { start_helper(p)?; return .Usual }
+        .Ready => { clear_state(p); return .Usual }
+        .Swapping | .Trial => {}
+    }
+    // Somebody put another version there by hand.
+    if here != s.version { clear_state(p); return .Usual }
+    if there(p.proved()) { clear_state(p); return .Usual }
+    // The first start still runs, and this is a second copy.
+    if Mac.hold("${p.dir}/trial.lock") < 1 { return .Usual }
+    let boot = boot_id()
+    // A Mac that went down in the middle of the first start says nothing about the app, once.
+    if s.starts > 0 && (s.boot == boot || s.starts > 1) { start_undo(p, s, args)?; return .Undo }
+    save_state(p, State { phase: .Trial, starts: s.starts + 1, boot: move boot, ..s.clone() })?
+    Mac.prove(p.proved())
+    .First
+}
+
+priv fn start_undo(p: Place, s: State, args: Vec<str>) needs { std.sys.Fs, Mac } fails { Error } {
+    save_state(p, State { phase: .Undoing, ..s.clone() })?
+    try { std.sys.Fs.write(p.relaunch(), std.bytes.of_str(std.json.encode(args)))? } catch { e => fail io(e) }
+    start_helper(p)?
+}
+
+/// Why this copy can't update itself, if it can't.
+pub fn Updater.blocked(u: Updater) -> Option<Blocked> { u.blocked }
+
+/// Whether this is the first start of a new version.
+pub fn Updater.is_first(u: Updater) -> bool { u.trial }
+
+/// Says that this version works, for an app that doesn't show a window.
+pub fn Updater.confirm(_u: Updater) needs { Mac } { Mac.proved() }

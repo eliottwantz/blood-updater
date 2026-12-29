@@ -1,0 +1,22 @@
+/// Lets a macOS app written in Blood update itself.
+Package {
+    name: "blood-updater"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs, .Process, .Env, .Clock, .Stdio]
+    deps: [
+        Dep { name: "tar", source: .Blood }
+        Dep { name: "semver", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["bu_*", "blood_updater_open"]
+        macos: Link {
+            c_sources: ["mac/bu_mac.m"]
+            include_dirs: ["mac"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            lib_dirs: ["lib"]
+            libs: ["blood_updater_checker"]
+            frameworks: ["Foundation", "Security", "CoreServices"]
+        }
+    }
+}

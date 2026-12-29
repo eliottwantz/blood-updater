@@ -1,0 +1,112 @@
+/// What an app tells the updater about itself, and what can go wrong.
+namespace updater
+
+/// Who has to have signed an update with Apple's code signing, on top of packslip's signature.
+@derive(Eq, Show)
+pub enum Signer {
+    /// The Developer ID of this Apple team, such as `TU3N92HFXF`.
+    Team { id: str }
+    /// Anybody, as long as the signature is intact. For apps signed for one Mac only, such as tests.
+    /// An app that a team did sign never accepts less than that team, whatever this says.
+    Anyone
+}
+
+/// Where releases are.
+@derive(Eq, Show)
+pub enum Feed {
+    /// The latest release of the project, which has to be a `github.com/owner/repo`.
+    GitHub
+    /// The address of a `packslip.sigstore.json`.
+    Url { at: str }
+}
+
+/// One app. It's part of the program, never read from a file: whoever could change it could change the app.
+pub struct Config {
+    /// packslip's name for it, such as `github.com/eliottwantz/Oxblood`.
+    pub project: str
+    /// What `packslip keygen` wrote to its `.pub` file.
+    pub key: str
+    pub bundle_id: str
+    pub version: str
+    pub signer: Signer
+    pub feed: Feed = Feed.GitHub
+    /// The files and folders the app keeps its data in. They're copied before a new version first starts, and put
+    /// back with the old version if the new one doesn't start well. Leave out what's only a cache.
+    pub data: Vec<str> = []
+    /// The folder for the updater's own few notes. Empty means the app's folder in Application Support.
+    pub notes: str = ""
+    /// For tests only: where to stop dead, as if the power went.
+    pub stop_at: str = ""
+}
+
+/// Why a copy of the app can't update itself. None of these change while it runs.
+@derive(Copy, Eq, Show)
+pub enum Blocked {
+    /// It doesn't run from an app bundle: a development build.
+    Development
+    /// macOS runs it from a read-only copy, as it does for a downloaded app that was never moved.
+    NotMoved
+    /// This user can't change the app or its folder.
+    ReadOnly
+    /// The disk can't replace an app in one step.
+    Disk
+    /// The version, key or signer in its `Config` is wrong.
+    Setup
+}
+
+/// A sentence to show.
+pub fn Blocked.say(b: Blocked) -> str {
+    match b {
+        .Development => "This is a development build, so it doesn't update itself."
+        .NotMoved => "Move the app to your Applications folder first, then open it again."
+        .ReadOnly => "You don't have permission to change this copy of the app."
+        .Disk => "Apps on this disk can't update themselves. Move the app to your Applications folder."
+        .Setup => "This copy of the app wasn't set up to update itself."
+    }
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// This copy can't update itself.
+    Blocked { why: Blocked }
+    /// The server couldn't be reached, or didn't have it.
+    Network { why: str }
+    /// What was downloaded isn't what the app's key signed, or isn't an update for this app.
+    Refused { why: str }
+    /// It takes this many free bytes.
+    DiskFull { needs: u64 }
+    /// A file couldn't be read or written.
+    File { why: str }
+    /// The app asked to stop.
+    Stopped
+    /// Another copy of the app is downloading it.
+    Busy
+    /// The version that runs hasn't shown that it works yet.
+    Unproven
+    /// This many other copies of the app are open, and they have to be closed first.
+    OthersOpen { count: u64 }
+    /// There's no update ready.
+    NotReady
+}
+
+/// A sentence to show.
+pub fn Error.say(e: Error) -> str {
+    match e {
+        .Blocked { why } => why.say()
+        .Network { why } => "Couldn't reach the update: $why."
+        .Refused { why } => "The update was refused: $why."
+        .DiskFull { needs } => "There isn't enough free space. The update needs ${needs / 1_000_000 + 1} MB."
+        .File { why } => "Couldn't write the update: $why."
+        .Stopped => "Stopped."
+        .Busy => "Another copy of the app is already updating it."
+        .Unproven => "The app has only just been updated."
+        .OthersOpen { count } => if count == 1 { "Another copy of the app is open. Close it first." } else { "$count other copies of the app are open. Close them first." }
+        .NotReady => "There's no update to install."
+    }
+}
+
+/// A failed file operation, as one of ours. What a full disk says doesn't tell how much is missing.
+priv fn io(e: std.sys.IoError) -> Error {
+    if e.kind is .Other { code } && (code == std.os.ENOSPC || code == 69) { return .DiskFull { needs: 0 } }
+    .File { why: "$e" }
+}

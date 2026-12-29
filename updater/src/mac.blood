@@ -1,0 +1,101 @@
+/// macOS, through `mac/bu_mac.m`, and the checker, which is Rust.
+namespace updater
+
+pub shareable extern service Mac {
+    fn open(bundle: [u8], key: [u8], project: [u8], mut out: [u8], @ptr mut len: [u64]) -> i32 = "blood_updater_open"
+    fn self_at(mut out: [u8]) -> u64 = "bu_self"
+    fn team(mut out: [u8]) -> u64 = "bu_team"
+    fn boot(mut out: [u8]) -> u64 = "bu_boot"
+    fn sha256(data: [u8], mut out: [u8]) = "bu_sha256"
+    fn info(app: [u8], key: [u8], mut out: [u8]) -> u64 = "bu_info"
+    fn check_app(app: [u8], bundle_id: [u8], team: [u8], mut why: [u8]) -> i32 = "bu_check_app"
+    fn macos_at_least(major: u32, minor: u32, patch: u32) -> u32 = "bu_macos_at_least"
+    fn register(app: [u8]) = "bu_register"
+    fn uid() -> u32 = "bu_uid"
+    fn can_write(path: [u8]) -> u32 = "bu_can_write"
+    fn is_ours(path: [u8]) -> u32 = "bu_is_ours"
+    fn can_exchange(path: [u8]) -> u32 = "bu_can_exchange"
+    fn free_space(path: [u8]) -> u64 = "bu_free_space"
+    fn set_mode(path: [u8], mode: u32) -> i32 = "bu_set_mode"
+    fn copy(from_path: [u8], to: [u8]) -> i32 = "bu_copy"
+    fn hold(path: [u8]) -> i32 = "bu_hold"
+    fn let_go(held: i32) = "bu_let_go"
+    fn programs(dir: [u8], skip: [u8], mut out: [i32]) -> u64 = "bu_programs"
+    fn wait_end(pids: [i32], ms: u32) = "bu_wait_end"
+    fn spawn(exe: [u8], a: [u8], b: [u8]) -> i32 = "bu_spawn"
+    fn prove(path: [u8]) = "bu_prove"
+    fn proved() = "bu_proved"
+    fn fetch(url: [u8], max: u64) -> u64 = "bu_fetch"
+    fn fetch_wait(fetch: u64, ms: u32) -> u32 = "bu_fetch_wait"
+    fn fetch_got(fetch: u64) -> u64 = "bu_fetch_got"
+    fn fetch_status(fetch: u64) -> u32 = "bu_fetch_status"
+    fn fetch_why(fetch: u64, mut out: [u8]) -> u64 = "bu_fetch_why"
+    fn fetch_read(fetch: u64, mut out: [u8]) = "bu_fetch_read"
+    fn fetch_end(fetch: u64) = "bu_fetch_end"
+}
+
+const TEXT_MAX: u64 = 4096
+
+priv fn text(buf: Vec<u8>, n: u64) -> str { std.text.from_utf8_lossy(buf[0..n]) }
+
+priv fn room() -> Vec<u8> { Vec.filled(TEXT_MAX, 0u8) }
+
+/// The path of this program.
+priv fn self_path() -> str needs { Mac } {
+    let b = room()
+    let n = Mac.self_at(mut b)
+    text(b, n)
+}
+
+priv fn self_team() -> str needs { Mac } {
+    let b = room()
+    let n = Mac.team(mut b)
+    text(b, n)
+}
+
+priv fn boot_id() -> str needs { Mac } {
+    let b = room()
+    let n = Mac.boot(mut b)
+    text(b, n)
+}
+
+/// By macOS: Blood's own cryptography hasn't been audited yet.
+pub fn sha256(data: [u8]) -> str needs { Mac } {
+    let b: Vec<u8> = Vec.filled(64, 0u8)
+    Mac.sha256(data, mut b)
+    text(b, 64)
+}
+
+/// A text in the `Info.plist` of an app, or an empty one.
+priv fn info_of(app: str, key: str) -> str needs { Mac } {
+    let b = room()
+    let n = Mac.info(app, key, mut b)
+    text(b, n)
+}
+
+priv fn version_at(app: str) -> str needs { Mac } { info_of(app, "CFBundleShortVersionString") }
+
+/// The other programs that run from inside `dir`, without the updater's helpers.
+priv fn programs_in(dir: str) -> Vec<i32> needs { Mac } {
+    let out: Vec<i32> = Vec.filled(256, 0i32)
+    let n = Mac.programs(dir, HELPER, mut out)
+    out.truncate(std.num.min(n, 256))
+    out
+}
+
+/// Checks an app's code signature: that it's intact, for this app, and by who `cfg` wants.
+priv fn check_signature(cfg: Config, app: str) needs { Mac } fails { Error } {
+    let team = wanted_team(cfg)
+    let why = room()
+    let r = Mac.check_app(app, cfg.bundle_id, team, mut why)
+    if r == 0 { return }
+    let n: u64 = 0
+    while n < why.len() && why[n] != 0 { n += 1 }
+    fail .Refused { why: "macOS says its signature isn't right: ${text(why, n)}" }
+}
+
+/// The Apple team an update has to be from: the app's own, or the one it names.
+priv fn wanted_team(cfg: Config) -> str needs { Mac } {
+    if cfg.signer is .Team { id } { return id.clone() }
+    self_team()
+}

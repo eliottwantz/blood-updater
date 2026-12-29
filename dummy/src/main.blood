@@ -1,0 +1,82 @@
+/// The app the tests update. It writes what happens to `log`, beside its bundle.
+namespace dummy
+
+extern service Screen { fn window(ms: u32) = "dm_window" }
+
+/// `Contents/Resources/dummy.json`.
+@derive(std.Json)
+struct About {
+    version: str
+    key: str
+    url: str
+    /// `good`, `window`, `crash`, `quit`, or `broken` for one that can't even start.
+    does: str = "good"
+    team: str = ""
+}
+
+fn log(dir: str, line: str) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open("$dir/log", .Append) ?? return
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "$line\n") ?? ()
+}
+
+fn read_or(path: str, other: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? other }
+
+fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn update(u: updater.Updater, dir: str, version: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, updater.Mac } {
+    try {
+        match u.check(asked: true)? {
+            .Nothing => log(dir, "$version nothing")
+            .NeedsMacos { version: v, macos } => log(dir, "$version needs-macos $v $macos")
+            .Update { release: r } => {
+                log(dir, "$version found ${r.version}")
+                for n in r.notes_since(version) { log(dir, "$version note ${n.version}: ${n.text}") }
+                u.install(r) { _, _ => true }?
+                log(dir, "$version ready ${u.ready() ?? "none"}")
+            }
+        }
+    } catch { e => log(dir, "$version error $e") }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, updater.Mac, Screen } {
+        let exe = std.sys.Process.self_path() ?? return 9
+        let contents = std.path.parent(std.path.parent(exe) ?? return 9) ?? return 9
+        let dir = std.path.parent(std.path.parent(contents) ?? return 9) ?? return 9
+        let me = std.json.decode<About>(read_or("$contents/Resources/dummy.json", "")) ?? return 9
+        if me.does == "broken" { return 7 }
+        let v = me.version.clone()
+        let started = std.perf.now_ns()
+        let u = match move updater.begin(updater.Config {
+            project: "github.com/eliottwantz/Dummy", key: me.key.clone(), bundle_id: "com.develiott.Dummy", version: v.clone()
+            signer: if me.team.is_empty() { .Anyone } else { .Team { id: me.team.clone() } }
+            feed: .Url { at: me.url.clone() }, data: ["$dir/data.txt", "$dir/new.txt", "$dir/folder"], notes: "$dir/notes", stop_at: read_or("$dir/stop_at", "")
+        }) {
+            .Go { updater } => move updater
+            .Exit { code } => return code
+        }
+        let us = (std.perf.now_ns() - started) / 1000
+        let args = std.os.args()
+        if args.contains("--blocked") { std.sys.Stdio.write_out(if u.blocked() is .Some(b) { "$b" } else { "no" }) ?? (); return 0 }
+        log(dir, "$v start first=${u.is_first()} blocked=${if u.blocked() is .Some(b) { "$b" } else { "no" }} args=${std.text.join(args, ",")} us=$us")
+        log(dir, "$v data ${read_or("$dir/data.txt", "none")} new ${there("$dir/new.txt")} folder ${read_or("$dir/folder/a", "none")}")
+        if u.news() is .Some(n) { log(dir, "$v news $n") }
+        std.sys.Fs.write("$dir/data.txt", std.bytes.of_str("by-$v")) ?? ()
+        std.sys.Fs.write("$dir/folder/a", std.bytes.of_str("by-$v")) ?? ()
+        if v != "1.0.0" { std.sys.Fs.write("$dir/new.txt", b"new".to_vec()) ?? () }
+        match me.does {
+            "crash" => { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9) ?? () }
+            "window" => Screen.window(700)
+            "quit" => return 0
+            _ => u.confirm()
+        }
+        if args.contains("--update") { update(u, dir, v) }
+        if args.contains("--relaunch") {
+            try { u.relaunch(["--again", "it's \"quoted\""])?; log(dir, "$v relaunch"); return 0 } catch { e => log(dir, "$v error $e") }
+        }
+        if args.contains("--stay") { while !there("$dir/quit") { std.sys.Clock.sleep(std.time.millis(20)) } }
+        log(dir, "$v end")
+        0
+    }
+}

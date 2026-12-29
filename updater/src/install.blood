@@ -1,0 +1,234 @@
+/// The helper: the app's own program, started again with `HELPER` as its first argument, before it does anything else.
+/// It waits until no copy of the app is open, puts the new version in its place, or an old one back, and opens the app
+/// again if asked.
+///
+/// It's the app's own program because macOS lets an app be changed only by programs of the same team, and because
+/// that needs nothing else in the app's bundle.
+namespace updater
+
+pub const HELPER: str = "--blood-updater"
+const INSTALL: str = "install"
+const PROBE: str = "probe"
+/// How long a new version may take to say its version, on a busy Mac that has to check it first.
+const PROBE_S: i64 = 60
+const MAX_TRIES: u64 = 3
+
+/// Stops dead at a point a test names, as if the power went, or waits there for a second with `pause:` before it.
+priv fn trip(cfg: Config, point: str) needs { std.sys.Process, std.sys.Clock } {
+    if cfg.stop_at == "pause:$point" { std.sys.Clock.sleep(std.time.seconds(1)) }
+    if !cfg.stop_at.is_empty() && cfg.stop_at == point { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9) ?? () }
+}
+
+priv fn start_helper(p: Place) needs { Mac } fails { Error } {
+    let r = Mac.spawn(p.exe, HELPER, INSTALL)
+    if r != 0 { fail .File { why: "its helper couldn't start (error $r)" } }
+}
+
+/// What to do after one look at the state.
+@derive(Copy, Eq) priv enum Next { Done, Again }
+
+priv fn run_helper(cfg: Config, p: Place) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Mac } {
+    // One that's just ending may still have it.
+    let held = Mac.hold("${p.dir}/helper.lock")
+    for _ in 0..20 {
+        if held > 0 { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+        held = Mac.hold("${p.dir}/helper.lock")
+    }
+    if held < 1 { return }
+    loop {
+        let .Some(s) = load_state(p) else { break }
+        if s.phase == Phase.Trial { break }
+        let open = programs_in(p.app)
+        if open.len() > 0 { Mac.wait_end(open, 600_000); continue }
+        // Whoever has kept it locked for so long is stuck, and the next start of the app tries again.
+        let lock = lock_state(p) ?? break
+        let next = advance(cfg, p)
+        std.sys.Fs.Lock.release(move lock)
+        if next == Next.Done { break }
+    }
+    let opens = there(p.relaunch())
+    // Its work is done, and the app it opens may need a helper of its own.
+    Mac.let_go(held)
+    if opens { relaunch(p) }
+}
+
+/// Takes the update one step further. The state is locked, and it's read again, since it may have changed on the way.
+priv fn advance(cfg: Config, p: Place) -> Next needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Mac } {
+    let .Some(s) = load_state(p) else { return .Done }
+    if s.phase == Phase.Trial { return .Done }
+    if programs_in(p.app).len() > 0 { return .Again }
+    let here = version_at(p.app)
+    if s.phase == Phase.Undoing { undo(cfg, p, s, here); return .Done }
+    if s.phase == Phase.Swapping && here == s.version {
+        // The power went right after the exchange.
+        begin_trial(p, s) ?? ()
+        return .Done
+    }
+    // Somebody replaced or removed the app by hand. That's newer than what this was going to do.
+    if here != s.from { clear_state(p); return .Done }
+    try { swap(cfg, p, s)? } catch {
+        Error.Refused { why } => { give_up(cfg, p, s, why); .Done }
+        e => {
+            let t = State { tries: s.tries + 1, phase: .Ready, ..s.clone() }
+            if t.tries >= MAX_TRIES { give_up(cfg, p, s, e.say()) } else { save_state(p, t) ?? () }
+            .Done
+        }
+    }
+}
+
+priv fn give_up(cfg: Config, p: Place, s: State, why: str) needs { std.sys.Fs, std.sys.Env } {
+    clear_state(p)
+    remember(cfg) { mut m => m.news = .Some(.Failed { version: s.version.clone(), why: why.clone() }) }
+}
+
+priv fn begin_trial(p: Place, s: State) needs { std.sys.Fs, Mac } fails { Error } {
+    save_state(p, State { phase: .Trial, starts: 0, boot: "", ..s.clone() })?
+    Mac.register(p.app)
+}
+
+/// Checks a new version once more, on the disk it's on, and that it runs. Its files are compared with what was signed.
+priv fn check_new(cfg: Config, app: str, version: str, sha256_of: str) needs { std.sys.Fs, Mac } fails { Error } {
+    if sha256(pack(app)?) != sha256_of { fail .Refused { why: "its files aren't what was signed" } }
+    check_signature(cfg, app)?
+    if version_at(app) != version { fail .Refused { why: "the app inside is another version" } }
+}
+
+/// Runs a new version only far enough to say its version. One that macOS won't start, or that's built wrong, would
+/// otherwise never get to the point where it could be undone.
+priv fn probe(app: str, version: str) needs { std.sys.Process, Mac } fails { Error } {
+    let c = std.sys.command("$app/Contents/MacOS/${info_of(app, "CFBundleExecutable")}")
+    c.args = [HELPER, PROBE]
+    c.cwd = "/"
+    c.timeout_ns = std.time.seconds(PROBE_S).ns.to_u64()
+    let out = try { std.sys.Process.run_status(c)? } catch { e => fail .Refused { why: "it doesn't start ($e)" } }
+    if out.stdout.trim() != said_version(version) { fail .Refused { why: "it doesn't start" } }
+}
+
+priv fn said_version(version: str) -> str { "blood-updater $version" }
+
+priv fn swap(cfg: Config, p: Place, s: State) -> Next needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } fails { Error } {
+    check_new(cfg, p.other(), s.version, s.sha256)?
+    drop_path(p.proved())
+    keep_data(cfg, p)?
+    trip(cfg, "before-swap")
+    save_state(p, State { phase: .Swapping, ..s.clone() })?
+    trip(cfg, "swapping")
+    // Looked at again as late as possible: the checks took a while.
+    if programs_in(p.app).len() > 0 { save_state(p, State { phase: .Ready, ..s.clone() })?; return .Again }
+    trip(cfg, "exchanging")
+    exchange(p)?
+    trip(cfg, "swapped")
+    // Somebody opened the app in that very moment, so it runs from the folder that's now set aside.
+    if programs_in(p.other()).len() > 0 {
+        exchange(p)?
+        save_state(p, State { phase: .Ready, ..s.clone() })?
+        return .Again
+    }
+    begin_trial(p, s)?
+    trip(cfg, "trial")
+    .Done
+}
+
+/// Exchanges the app with `other` in one step: at no point is there no app, or half of one.
+priv fn exchange(p: Place) needs { std.sys.Fs } fails { Error } {
+    try {
+        std.sys.Fs.exchange(p.other(), p.app)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(p.parent))?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(p.dir))?
+    } catch { e => fail io(e) }
+}
+
+/// Puts the previous version back. `here` is the version that's in place.
+priv fn undo(cfg: Config, p: Place, s: State, here: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Mac } {
+    if here == s.version {
+        // Noted first: whatever happens next, it mustn't be offered again.
+        remember(cfg) { mut m => m.undone = s.version.clone(); m.news = .Some(.Undone { version: s.version.clone() }) }
+        let good = version_at(p.other()) == s.from && (try check_signature(cfg, p.other())).is_ok()
+        trip(cfg, "before-undo")
+        if !good || (try exchange(p)).is_err() {
+            // A version that starts badly is better than none.
+            clear_state(p)
+            remember(cfg) { mut m => m.news = .Some(.Failed { version: s.version.clone(), why: "It didn't start well, and the previous version couldn't be put back." }) }
+            return
+        }
+        trip(cfg, "undone")
+    } else if here != s.from { clear_state(p); return }
+    finish_undo(p)
+}
+
+/// The previous version is back in place: gives it its data back, and forgets the other one.
+priv fn finish_undo(p: Place) needs { std.sys.Fs, Mac } {
+    put_data_back(p)
+    clear_state(p)
+    Mac.register(p.app)
+}
+
+// ---- The app's data
+
+@derive(std.Json) priv struct Kept { path: str, there: bool }
+
+/// Copies the app's data files. No copy of the app is open, so they hold still.
+priv fn keep_data(cfg: Config, p: Place) needs { std.sys.Fs, Mac } fails { Error } {
+    drop_path(p.data())
+    if cfg.data.is_empty() { return }
+    try { std.sys.Fs.create_dir_mode(p.data(), 448)? } catch { e => fail io(e) }
+    let all: Vec<Kept> = []
+    for path in cfg.data {
+        let is_there = there(path)
+        if is_there {
+            let r = Mac.copy(path, "${p.data()}/${all.len()}")
+            if r != 0 { fail io(std.sys.io_of(r, path)) }
+        }
+        all.push(Kept { path: path.clone(), there: is_there })
+    }
+    try { std.sys.Fs.write("${p.data()}/list.json", std.bytes.of_str(std.json.encode(all)))? } catch { e => fail io(e) }
+}
+
+/// Puts the copies back. What the undone version left goes to `after` rather than being lost. Doing it twice, after a
+/// power cut, does no harm.
+priv fn put_data_back(p: Place) needs { std.sys.Fs, Mac } {
+    let text = std.sys.Fs.read_text("${p.data()}/list.json") ?? return
+    let all: Vec<Kept> = std.json.decode<Vec<Kept>>(text) ?? return
+    // From an earlier update that was undone, unless this is the second try of the same one.
+    let marker = "${p.data()}/started"
+    if !there(marker) {
+        drop_path(p.after())
+        std.sys.Fs.create_dir_mode(p.after(), 448) ?? ()
+        std.sys.Fs.write(marker, []) ?? ()
+    }
+    for i in 0..all.len() {
+        let k = all[i].clone()
+        let aside = "${p.after()}/$i"
+        if there(k.path) && !there(aside) { let _ = Mac.copy(k.path, aside) }
+        if !k.there { drop_path(k.path); continue }
+        // Beside it first, so that the file is always whole.
+        let next = "${k.path}.blood-updater"
+        drop_path(next)
+        if Mac.copy("${p.data()}/$i", next) != 0 { continue }
+        if there(k.path) { std.sys.Fs.exchange(next, k.path) ?? () } else { std.sys.Fs.rename(next, k.path) ?? () }
+        drop_path(next)
+    }
+}
+
+// ---- Opening the app again
+
+/// Opens the app as the Dock would, with the arguments it asked for.
+priv fn relaunch(p: Place) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } {
+    let args: Vec<str> = std.json.decode<Vec<str>>(std.sys.Fs.read_text(p.relaunch()) ?? "[]") ?? []
+    drop_path(p.relaunch())
+    // For an app that has just quit, `open` can report success and start nothing.
+    for _ in 0..2 {
+        let c = std.sys.command("/usr/bin/open")
+        c.args = [p.app.clone()]
+        if args.len() > 0 { c.args.push("--args"); c.args.append_cloned(args) }
+        c.timeout_ns = std.time.seconds(30).ns.to_u64()
+        let _ = std.sys.Process.run_status(c) ?? return
+        for _ in 0..30 {
+            if programs_in(p.app).len() > 0 { return }
+            // It started, and has ended already.
+            if load_state(p) is .Some(s) && s.starts > 0 { return }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+}
