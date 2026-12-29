@@ -5,6 +5,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PROJECT = "github.com/eliottwantz/Dummy"
 NAME = "Dummy.app"
 ID = "com.develiott.Dummy"
+# A build folder of an earlier version of this package. The installed app, 1.0.0, is then made with it.
+OLD_BUILD = os.environ.get("OLD_BUILD")
 
 
 def run(*args, **more):
@@ -85,7 +87,8 @@ class Kit:
         shutil.rmtree(app.parent, ignore_errors=True) if not into else None
         (app / "Contents/MacOS").mkdir(parents=True)
         (app / "Contents/Resources/deep").mkdir(parents=True)
-        shutil.copy(ROOT / "build/dummy", app / "Contents/MacOS/Dummy")
+        build = pathlib.Path(OLD_BUILD) if OLD_BUILD and version == "1.0.0" else ROOT / "build"
+        shutil.copy(build / "dummy", app / "Contents/MacOS/Dummy")
         about = {"version": inside or version, "key": key or self.key, "url": f"{self.server.at}/latest", "does": does, **(more or {})}
         (app / "Contents/Resources/dummy.json").write_text(json.dumps(about))
         (app / f"Contents/Resources/deep/only in {version} é.txt").write_text(version * 1000)

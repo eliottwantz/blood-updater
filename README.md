@@ -23,10 +23,10 @@ Releases are signed with [packslip](https://packslip.dev). The way updates work 
 
 ## In an app
 
-Add it to `package.blood`, and run `blood pkg lock`:
+Add it to `package.blood`, and run `blood pkg lock`. It needs Blood 0.0.26:
 
 ```blood
-Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.2.1", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
+Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.3.0", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
 ```
 
 Then call `begin` before anything else in `main`:
@@ -122,6 +122,7 @@ mise run test           # the parts
 mise run test:checker   # the signature checker, and that the prebuilt one matches its source (needs Rust)
 mise run test:apps      # updates a dummy app for real, in temporary folders
 DEVELOPER_ID=YOURTEAM01 mise run test:apps Teams   # the same, signed with a real certificate
+OLD_BUILD=path/to/build mise run test:apps         # the same, from an app built with an earlier version's `mise run build`
 ```
 
 - `updater/`: the package apps use. `checker/`: its signature checker, in Rust, prebuilt in `updater/lib`.
