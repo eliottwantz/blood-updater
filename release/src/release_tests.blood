@@ -50,12 +50,12 @@ priv fn why(more: [str]) -> str {
 }
 
 test "asks for what it can't guess" {
-    assert why(["--key-command", "x", "--no-log", "--team", "T"]) == ""
-    assert why(["--key-command", "x", "--no-log"]).contains("--team")
-    assert why(["--key-command", "x", "--rehearse"]).contains("--log or --no-log")
-    assert why(["--no-log", "--rehearse"]).contains("--key-command or --key")
-    assert why(["--key", "x", "--log", "--rehearse", "--draft", "a".repeat(40)]).contains("rehearsal")
-    assert why(["--key", "x", "--log", "--team", "T", "--draft", "main"]).contains("full commit")
+    assert why(["--key-command", "x", "--team", "T"]) == ""
+    assert why(["--key-command", "x"]).contains("--team")
+    assert why(["--key-command", "x", "--rehearse"]) == ""
+    assert why(["--rehearse"]).contains("--key-command or --key")
+    assert why(["--key", "x", "--rehearse", "--draft", "a".repeat(40)]).contains("rehearsal")
+    assert why(["--key", "x", "--team", "T", "--draft", "main"]).contains("full commit")
     assert why(["--what", "x"]).contains("isn't an option")
 }
 
@@ -69,4 +69,10 @@ test "keeps names that GitHub would change out of addresses" {
     assert window_for(1000) == 27
     assert window_for(200_000_000) == 28
     assert window_for(40_000_000_000) == 31
+}
+
+test "only a rehearsal stays out of the public log" {
+    assert log_args(Options {}).is_empty()
+    assert log_args(Options { rehearse: true }) == ["--no-log"]
+    assert why(["--key", "x", "--team", "T", "--no-log"]).contains("isn't an option")
 }

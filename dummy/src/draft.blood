@@ -9,7 +9,7 @@ pub fn main() -> u8 {
         if a.len() != 6 || std.sys.which("gh", .AllowScripts) != Option.Some(a[0].clone()) { std.sys.Stdio.eprintln("draft: it needs a stand-in for gh"); return 2 }
         let o = release.Options {
             app: a[1].clone(), key: a[2].clone(), public_key: a[3].clone(), changelog: a[4].clone(), out: a[5].clone()
-            project: "github.com/eliottwantz/Dummy", rehearse: true, log: .Some(false), draft: "0".repeat(40)
+            project: "github.com/eliottwantz/Dummy", rehearse: true, draft: "0".repeat(40)
         }
         try { release.make(o)?; 0 } catch {
             release.Failed { why } => { std.sys.Stdio.eprintln(why); 1 }

@@ -25,6 +25,14 @@ elif a[:2] == ["release", "upload"]:
     for f in files(a[3:]): shutil.copy(f, top / a[2])
 else: sys.exit(1)
 '''
+# The real one, except that it can't sign into the public log.
+PACKSLIP = """#!/bin/bash
+case "$1 $*" in
+  create\\ *--no-log*) ;;
+  create\\ *) echo "a test tried to use the public log" >&2; exit 1 ;;
+esac
+exec '{}' "$@"
+"""
 LOG = "# Changelog\n\n## 1.2.0\nthird\n\n## 1.1.0\nsecond\n\n## 1.0.0\nfirst\n"
 
 
@@ -39,6 +47,9 @@ class Releases(test_step1.Case):
         tools.mkdir()
         (tools / "gh").write_text(GH)
         (tools / "gh").chmod(0o755)
+        # Whatever goes wrong, a test never signs anything into the public log.
+        (tools / "packslip").write_text(PACKSLIP.format(shutil.which("packslip")))
+        (tools / "packslip").chmod(0o755)
         self.env = {**os.environ, "FAKE_GH": str(self.gh), "PATH": f"{tools}:{os.environ['PATH']}"}
 
     def make(self, app, *more, key=("--key-command", None), rehearse=True):
@@ -46,7 +57,7 @@ class Releases(test_step1.Case):
         version = plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
         out = k.top / f"out {version}"
         name, value = key
-        args = [ROOT / "build/release", "make", "--app", app, "--project", PROJECT, "--public-key", k.top / "test.pub", "--no-log",
+        args = [ROOT / "build/release", "make", "--app", app, "--project", PROJECT, "--public-key", k.top / "test.pub",
                 "--changelog", k.top / "log.md", "--out", out, name, value or f"cat '{k.top}/test.key'"]
         if rehearse:
             args.append("--rehearse")
@@ -120,7 +131,7 @@ class Releases(test_step1.Case):
         app = self.kit.make("1.0.0")
         out = self.kit.top / "relative"
         k = self.kit
-        run(ROOT / "build/release", "make", "--app", f"{app.parent.name}/{NAME}/", "--project", PROJECT, "--public-key", "test.pub", "--no-log", "--rehearse",
+        run(ROOT / "build/release", "make", "--app", f"{app.parent.name}/{NAME}/", "--project", PROJECT, "--public-key", "test.pub", "--rehearse",
             "--changelog", "log.md", "--out", "relative", "--key", "test.key", cwd=k.top, env=self.env)
         self.assertTrue((out / "packslip.sigstore.json").exists())
 

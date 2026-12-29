@@ -14,8 +14,8 @@ pub const USAGE: str = """
       --key-command COMMAND   prints the private key, such as: op read "op://Private/App updates/private key"
       --key FILE              the private key in a file, for tests
       --team ID               the Apple team that has to have signed the app
-      --rehearse              accepts an app that isn't signed by a team or notarized; can't be used with --draft
-      --log, --no-log         whether the signature goes to packslip's public log, with the project's name
+      --rehearse              for tests: accepts an app that isn't signed by a team or notarized, and keeps the signature
+                              out of packslip's public log, where every other one goes; can't be used with --draft
       --changelog FILE        the notes of each version (default: CHANGELOG.md)
       --also FILE             another installer or archive for people to download, such as a DMG; can be repeated
       --previous DIR          a folder with an earlier release, instead of the ones on GitHub; can be repeated
@@ -33,7 +33,6 @@ pub struct Options {
     pub key: str = ""
     pub team: str = ""
     pub rehearse: bool = false
-    pub log: Option<bool> = .None
     pub changelog: str = "CHANGELOG.md"
     pub also: Vec<str> = []
     pub previous: Vec<str> = []
@@ -54,8 +53,6 @@ pub fn read_options(args: [str]) -> Options fails { Failed } {
         i += 1
         match name {
             "--rehearse" => { o.rehearse = true; continue }
-            "--log" => { o.log = .Some(true); continue }
-            "--no-log" => { o.log = .Some(false); continue }
             _ => {}
         }
         if i >= args.len() { fail Failed { why: "$name needs a value, or isn't an option" } }
@@ -80,7 +77,6 @@ pub fn read_options(args: [str]) -> Options fails { Failed } {
     }
     if o.app.is_empty() || o.project.is_empty() || o.public_key.is_empty() { fail Failed { why: "--app, --project and --public-key are needed" } }
     if o.key.is_empty() == o.key_command.is_empty() { fail Failed { why: "it needs either --key-command or --key" } }
-    if o.log is .None { fail Failed { why: "choose --log or --no-log: whether the signature, with the project's name, goes to a public log that can't be undone" } }
     if !o.url_base.is_empty() && !o.draft.is_empty() { fail Failed { why: "a draft on GitHub has its own addresses, so --url-base can't be used with it" } }
     if o.rehearse && !o.draft.is_empty() { fail Failed { why: "a rehearsal can't be uploaded" } }
     if !o.rehearse && o.team.is_empty() { fail Failed { why: "--team is needed, or --rehearse" } }

@@ -68,7 +68,7 @@ An app with a schedule of its own can call `u.check`, `u.install` and `u.settle`
 
 ```sh
 build/release make --app App.app --project github.com/you/App --public-key update-key.pub --team YOURTEAM01 \
-    --key-command 'op document get "App update key" --vault Private' --log --draft "$(git rev-parse HEAD)"
+    --key-command 'op document get "App update key" --vault Private' --draft "$(git rev-parse HEAD)"
 ```
 
 Give it the finished app: signed, notarized and stapled. It needs notes for the version in `CHANGELOG.md` (`## 1.2.0`).
@@ -78,8 +78,8 @@ uploads a draft. Nothing reaches an app until you publish that draft. Without `-
 `--also` adds an installer or archive for people to download, such as a DMG. It doesn't take a checksum file: the signed
 manifest already has the SHA-256 of each file.
 
-Use `--log` for a real release: the signature and the project's name go to a public log for good, so a signature you didn't
-make can be noticed. `--no-log` is for tests.
+Every release goes to a public log for good, with the project's name. Only `--rehearse`, for tests, stays out of it, and it
+can't be uploaded.
 
 ## The key
 
@@ -104,6 +104,8 @@ hashes and downloads are left to macOS.
 What it doesn't protect against:
 
 - A server that keeps showing an old manifest can hide that there's an update. It can't make an app go back.
+- Apps don't check the public log. Somebody who has both your key and your team's certificate could sign an update without
+  this command, and it wouldn't be in the log.
 - It doesn't ask Apple whether a certificate was revoked, so that it works offline.
 - A program that already runs as the same user can have the previous version put back.
 

@@ -196,6 +196,9 @@ pub fn make(given: Options) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, 
 
 priv fn drop_work(dir: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(dir) ?? () }
 
+/// Every release goes to packslip's public log, so that a signature nobody here made stands out. A rehearsal never does.
+fn log_args(o: Options) -> Vec<str> { if o.rehearse { ["--no-log"] } else { [] } }
+
 /// packslip reads the private key from the command that prints it: it's never in a file, an argument or our memory.
 priv fn sign(o: Options, version: str, repo: str, extra: updater.Extra, also: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { Failed } {
     let key_command = if o.key_command.is_empty() { "cat \"$$BLOOD_UPDATER_KEY_FILE\"" } else { o.key_command.clone() }
@@ -205,7 +208,7 @@ priv fn sign(o: Options, version: str, repo: str, extra: updater.Extra, also: Ve
         "--url-base", if o.url_base.is_empty() { "https://github.com/$repo/releases/download/v$version" } else { o.url_base.clone() }, "--out", o.out.clone()
         "--extension", "${updater.EXTENSION}=${std.json.encode(extra)}"
     ]
-    if o.log == Option.Some(false) { args.push("--no-log") }
+    for a in log_args(o) { args.push(a.clone()) }
     for p in extra.patches { args.push("--resource"); args.push("x-patch=asset:${o.out}/${p.file}") }
     args.push("${o.out}/${extra.app.file}:darwin/arm64")
     for path in also { args.push("$path:darwin/arm64") }
