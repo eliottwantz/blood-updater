@@ -1,0 +1,7 @@
+build/
+target/
+.blood/
+.DS_Store
+# Signing keys never belong here.
+*.key
+*.p12
