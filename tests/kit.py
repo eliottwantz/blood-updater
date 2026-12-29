@@ -98,7 +98,7 @@ class Kit:
         made = self.make(version, **more)
         shutil.copytree(made, self.app, symlinks=True)
 
-    def release(self, version, app=None, key=None, project=PROJECT, min_macos="15.0", ident=ID, notes=None, change=None, **more):
+    def release(self, version, app=None, key=None, project=PROJECT, min_macos="15.0", ident=ID, notes=None, change=None, since=(), **more):
         """Signs a release and serves it as the latest one."""
         app = app or self.make(version, **more)
         out = pathlib.Path(tempfile.mkdtemp(dir=self.top, prefix=f"release-{version}."))
@@ -110,10 +110,19 @@ class Kit:
             "notes": notes or [{"version": version, "text": f"What's new in {version}"}],
             "app": {"file": file, "size": (out / file).stat().st_size, "pack_size": int(size), "pack_sha256": sha},
         }
+        assets = []
+        for old in since:
+            before = plistlib.loads((old / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
+            old_tar, patch = out / f"{before}.tar", f"Dummy-{before}-to-{version}.patch"
+            old_sha = run(ROOT / "build/release", "pack", old, old_tar).split()[1]
+            run("zstd", "-q", "-19", "--long=27", f"--patch-from={old_tar}", out / "app.tar", "-o", out / patch)
+            extra["patches"].append({"file": patch, "size": (out / patch).stat().st_size, "from": before, "from_sha256": old_sha})
+            assets += ["--resource", f"x-patch=asset:{out / patch}"]
+            self.server.files[f"/{version}/{patch}"] = (out / patch).read_bytes()
         if change:
             change(extra)
         run("packslip", "create", "--key", key or self.top / "test.key", "--no-log", "--project", project, "--version", version,
-            "--url-base", f"{self.server.at}/{version}", "--extension", "develiott.com/updater=" + json.dumps(extra), "-o", out / "slip",
+            "--url-base", f"{self.server.at}/{version}", "--extension", "develiott.com/updater=" + json.dumps(extra), "-o", out / "slip", *assets,
             f"{out / file}:darwin/arm64")
         self.server.files[f"/{version}/{file}"] = (out / file).read_bytes()
         self.server.files["/latest"] = (out / "slip/packslip.sigstore.json").read_bytes()

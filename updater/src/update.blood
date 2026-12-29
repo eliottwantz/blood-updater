@@ -109,9 +109,33 @@ priv fn whole(r: Release, more: (u64) -> bool) -> Vec<u8> needs { Mac } fails { 
     out
 }
 
+/// How a new version was made.
+@derive(Copy, Eq, Show)
+pub enum Way { Patch, Whole }
+
+/// The packed new version, made from the app that's installed and a patch. `None` when that can't be done, whatever the
+/// reason: the whole app is the way back. Only the user stops both.
+priv fn patched(p: Place, version: str, r: Release, more: (u64, u64) -> bool) -> Option<Vec<u8>> needs { std.sys.Fs, Mac } fails { Error } {
+    for (patch, file) in r.patches {
+        if patch.from != version { continue }
+        let old = pack(p.app) ?? return .None
+        // Somebody changed the app, so it isn't what the patch was made for. Better to know before downloading it.
+        if sha256(old) != patch.from_sha256 { return .None }
+        let data = try { get(file) { got => more(got, file.size) }? } catch {
+            Error.Network { .. } | Error.Refused { .. } => return .None
+            _ => ?
+        }
+        let out = std.compress.zstd.decompress_with_dict(data, std.compress.zstd.Dict.raw_content(old), r.pack_size) ?? return .None
+        if out.len() != r.pack_size || sha256(out) != r.pack_sha256 { return .None }
+        return .Some(move out)
+    }
+    .None
+}
+
 /// Downloads a release, checks it, and has it put in place once every copy of the app is closed. The app that runs
-/// isn't touched. `more` hears how many bytes of how many there are, and answers whether to go on.
-pub fn Updater.install(u: Updater, r: Release, more: (u64, u64) -> bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } fails { Error } {
+/// isn't touched. `more` hears how many bytes of how many there are, and answers whether to go on. When a patch turns
+/// out to be no use, it starts again from none, with the size of the whole app.
+pub fn Updater.install(u: Updater, r: Release, more: (u64, u64) -> bool) -> Way needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } fails { Error } {
     let p = u.usable()?
     if !newer(r.version, u.cfg.version) { fail .Refused { why: "it isn't a later version" } }
     make_place(p)?
@@ -129,7 +153,11 @@ pub fn Updater.install(u: Updater, r: Release, more: (u64, u64) -> bool) needs {
     let needs_bytes = r.pack_size + SPARE
     if Mac.free_space(p.parent) < needs_bytes { fail .DiskFull { needs: needs_bytes } }
 
-    let packed = whole(r) { got => more(got, r.app.size) }?
+    let way = Way.Patch
+    let packed = patched(p, u.cfg.version, r) { got, all => more(got, all) }? ?? {
+        way = .Whole
+        whole(r) { got => more(got, r.app.size) }?
+    }
     try { std.sys.Fs.create_dir_mode(work, 448)? } catch { e => fail io(e) }
     let app = "$work/app"
     try {
@@ -142,6 +170,7 @@ pub fn Updater.install(u: Updater, r: Release, more: (u64, u64) -> bool) needs {
         Error.DiskFull { .. } => fail .DiskFull { needs: needs_bytes }
         _ => ?
     }
+    way
 }
 
 /// Hands a checked new version over to the helper.

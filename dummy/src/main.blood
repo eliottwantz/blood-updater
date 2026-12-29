@@ -32,7 +32,8 @@ fn update(u: updater.Updater, dir: str, version: str) needs { std.sys.Fs, std.sy
             .Update { release: r } => {
                 log(dir, "$version found ${r.version}")
                 for n in r.notes_since(version) { log(dir, "$version note ${n.version}: ${n.text}") }
-                u.install(r) { _, _ => true }?
+                let way = u.install(r) { _, _ => true }?
+                log(dir, "$version by $way")
                 log(dir, "$version ready ${u.ready() ?? "none"}")
             }
         }
