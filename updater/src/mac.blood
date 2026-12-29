@@ -67,13 +67,13 @@ pub fn sha256(data: [u8]) -> str needs { Mac } {
 }
 
 /// A text in the `Info.plist` of an app, or an empty one.
-priv fn info_of(app: str, key: str) -> str needs { Mac } {
+pub fn info_of(app: str, key: str) -> str needs { Mac } {
     let b = room()
     let n = Mac.info(app, key, mut b)
     text(b, n)
 }
 
-priv fn version_at(app: str) -> str needs { Mac } { info_of(app, "CFBundleShortVersionString") }
+pub fn version_at(app: str) -> str needs { Mac } { info_of(app, "CFBundleShortVersionString") }
 
 /// The other programs that run from inside `dir`, without the updater's helpers.
 priv fn programs_in(dir: str) -> Vec<i32> needs { Mac } {
@@ -84,10 +84,12 @@ priv fn programs_in(dir: str) -> Vec<i32> needs { Mac } {
 }
 
 /// Checks an app's code signature: that it's intact, for this app, and by who `cfg` wants.
-priv fn check_signature(cfg: Config, app: str) needs { Mac } fails { Error } {
-    let team = wanted_team(cfg)
+priv fn check_signature(cfg: Config, app: str) needs { Mac } fails { Error } { check_signed(app, cfg.bundle_id, wanted_team(cfg))? }
+
+/// The same, by the Developer ID of `team`, or by anybody when that's empty.
+pub fn check_signed(app: str, bundle_id: str, team: str) needs { Mac } fails { Error } {
     let why = room()
-    let r = Mac.check_app(app, cfg.bundle_id, team, mut why)
+    let r = Mac.check_app(app, bundle_id, team, mut why)
     if r == 0 { return }
     let n: u64 = 0
     while n < why.len() && why[n] != 0 { n += 1 }

@@ -25,13 +25,16 @@ pub enum Start {
 /// On the first start of a new version, it notes that. The version is good once its first window shows, once it quits
 /// normally, or once it calls `Updater.confirm`. If its first start ends before that, the next one puts the old
 /// version back, with the data files in `Config.data` as they were.
-pub fn begin(move cfg: Config) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, Mac } {
+pub fn begin(move config: Config) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, Mac } {
     let args = std.os.args()
     let helps = args.len() == 2 && args[0] == HELPER
     if helps && args[1] == PROBE {
-        std.sys.Stdio.write_out(said_version(cfg.version)) ?? return .Exit { code: 1 }
+        std.sys.Stdio.write_out(said_version(config.version)) ?? return .Exit { code: 1 }
         return .Exit { code: 0 }
     }
+    // Once, here: a program's environment can't be read safely while other threads run.
+    let notes = if config.notes.is_empty() { "${std.sys.Env.var("HOME") ?? ""}/Library/Application Support/${config.bundle_id}" } else { config.notes.clone() }
+    let cfg = Config { notes: move notes, ..move config }
     let found = find(cfg)
     if helps {
         if args[1] == INSTALL && found.0 is .Some(p) { run_helper(cfg, p) }

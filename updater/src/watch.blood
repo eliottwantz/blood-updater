@@ -1,0 +1,146 @@
+/// Updating in the background: a task that looks now and then, downloads, and says what happens, for the app to draw.
+/// It knows nothing about windows.
+namespace updater
+
+/// What the user chose. The app keeps these, and passes them again with `Order.Change`.
+@derive(Copy, Eq, Show)
+pub struct Habits {
+    /// Looks by itself, shortly after the app opens and then every `every_s` seconds.
+    pub looks: bool = true
+    /// Downloads what it finds without asking. It's in place the next time the app opens.
+    pub installs: bool = true
+    pub beta: bool = false
+    pub every_s: i64 = 21_600
+    /// How long after the app opened it first looks: starting comes first.
+    pub first_s: i64 = 10
+}
+
+/// What the app asks for.
+@derive(Copy, Eq, Show)
+pub enum Order {
+    /// Look now. The user asked, so what they skipped is offered again.
+    Look
+    /// Download what was found.
+    Install
+    /// Stop the download.
+    Stop
+    Skip
+    /// Not now: offer it again after so many seconds.
+    Later { wait_s: i64 }
+    Change { habits: Habits }
+}
+
+/// What happens.
+@derive(Eq, Show)
+pub enum Event {
+    /// Something happened to an update while the app was closed. It's told once.
+    News { news: News }
+    Looking
+    /// There's no later version. Only said when the user asked.
+    Latest
+    /// A later version, with the notes of each version since this one, the newest first.
+    Found { version: str, notes: Vec<Note>, size: u64 }
+    /// There's a later version, for a later macOS. Only said when the user asked.
+    NeedsMacos { version: str, macos: str }
+    /// So many bytes of so many.
+    Getting { got: u64, all: u64 }
+    /// It's in place the next time the app opens. `Updater.relaunch` opens it again right after it quits.
+    Ready { version: str }
+    /// It didn't work. When nobody asked, that's only said once a version was found.
+    Failed { error: Error }
+}
+
+/// Runs until `orders` is closed. Start it as a task when the app opens, and close `orders` when it quits.
+///
+/// `tell` hears each event, on this task: pass it on to the one that draws.
+pub fn Updater.watch(u: Updater, move habits: Habits, orders: std.sync.Channel<Order>, tell: (Event) -> ()) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } {
+    if u.news() is .Some(n) { tell(.News { news: n.clone() }) }
+    if u.ready() is .Some(v) { tell(.Ready { version: v.clone() }) }
+    let h = habits
+    let found: Option<Release> = .None
+    // The last time is remembered, so opening an app often doesn't look often.
+    let due = std.num.max(now_s() + h.first_s, recall(u.cfg).checked + h.every_s)
+    // What was asked for during a download, the first one first.
+    let waiting = std.VecDeque.new<Order>()
+    // The previous version is removed soon after this one has proved itself.
+    let settles = u.trial
+    loop {
+        // Never in one go: the time the Mac sleeps doesn't count.
+        let idle = !h.looks || u.blocked is .Some(_)
+        // Somebody may have set the clock back.
+        due = std.num.min(due, now_s() + std.num.max(h.every_s, h.first_s))
+        let pause = if settles { 1 } else if idle { PAUSE_S } else { std.num.clamp(due - now_s(), 1, PAUSE_S) }
+        let order: Option<Order> = if !waiting.is_empty() { Option.Some(waiting.pop_front() ?? continue) } else {
+            match orders.recv_timeout(std.time.seconds(pause).ns.to_u64()) {
+                .Ok(o) => Option.Some(o)
+                .Err(.Timeout) => Option.None
+                .Err(.Closed) => return
+            }
+        }
+        if settles {
+            u.settle()
+            settles = u.place is .Some(p) && load_state(p) is .Some(s) && s.phase == Phase.Trial
+        }
+        let asked = false
+        let gets = false
+        match order {
+            .None => if idle || now_s() < due { continue }
+            .Some(.Look) => asked = true
+            .Some(.Install) => gets = true
+            .Some(.Stop) => continue
+            .Some(.Skip) => { if found is .Some(r) { u.skip(r.version) }; found = .None; continue }
+            .Some(.Later { wait_s }) => { if found is .Some(r) { u.later(r.version, std.time.seconds(wait_s)) }; found = .None; continue }
+            .Some(.Change { habits: new }) => {
+                // Somebody who just asked for betas shouldn't wait for hours.
+                if new.beta != h.beta || (new.looks && !h.looks) { due = now_s() }
+                h = new
+                continue
+            }
+        }
+        if !gets || found is .None {
+            due = now_s() + h.every_s
+            tell(.Looking)
+            match try u.check(.{ asked, beta: h.beta }) {
+                .Ok(.Update { release: r }) => {
+                    // The app was told already when it's downloaded.
+                    let got = u.ready() == Option.Some(r.version.clone())
+                    if !got { tell(.Found { version: r.version.clone(), notes: r.notes_since(u.cfg.version), size: r.app.size }) }
+                    if asked && got || !asked && !got && h.installs { gets = true }
+                    found = .Some(r.clone())
+                }
+                .Ok(.NeedsMacos { version, macos }) => { if asked { tell(.NeedsMacos { version: version.clone(), macos: macos.clone() }) } }
+                .Ok(.Nothing) => { found = .None; if asked { tell(.Latest) } }
+                .Err(e) => {
+                    // Often there's only no connection yet.
+                    due = now_s() + std.num.min(h.every_s, AGAIN_S)
+                    if asked || gets { tell(.Failed { error: e.clone() }) }
+                }
+            }
+        }
+        if gets && found is .Some(r) { get_ready(u, r, orders, mut waiting, tell) }
+    }
+}
+
+const PAUSE_S: i64 = 60
+/// How soon it looks again when it couldn't.
+const AGAIN_S: i64 = 900
+
+priv fn now_s() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+/// Downloads one, unless it's ready already. Orders that come meanwhile wait, except to stop.
+priv fn get_ready(u: Updater, r: Release, orders: std.sync.Channel<Order>, mut waiting: std.VecDeque<Order>, tell: (Event) -> ()) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } {
+    if u.ready() == Option.Some(r.version.clone()) { tell(.Ready { version: r.version.clone() }); return }
+    let got = try u.install(r) { n, all =>
+        tell(.Getting { got: n, all })
+        match orders.try_recv() {
+            .Ok(.Stop) => false
+            .Ok(o) => { waiting.push_back(o); true }
+            .Err(.Closed) => false
+            .Err(.Empty) => true
+        }
+    }
+    match got {
+        .Ok(_) => tell(.Ready { version: r.version.clone() })
+        .Err(e) => tell(.Failed { error: e.clone() })
+    }
+}

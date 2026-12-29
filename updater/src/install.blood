@@ -27,7 +27,7 @@ priv fn start_helper(p: Place) needs { Mac } fails { Error } {
 /// What to do after one look at the state.
 @derive(Copy, Eq) priv enum Next { Done, Again }
 
-priv fn run_helper(cfg: Config, p: Place) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Mac } {
+priv fn run_helper(cfg: Config, p: Place) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } {
     // One that's just ending may still have it.
     let held = Mac.hold("${p.dir}/helper.lock")
     for _ in 0..20 {
@@ -54,7 +54,7 @@ priv fn run_helper(cfg: Config, p: Place) needs { std.sys.Fs, std.sys.Env, std.s
 }
 
 /// Takes the update one step further. The state is locked, and it's read again, since it may have changed on the way.
-priv fn advance(cfg: Config, p: Place) -> Next needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Mac } {
+priv fn advance(cfg: Config, p: Place) -> Next needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } {
     let .Some(s) = load_state(p) else { return .Done }
     if s.phase == Phase.Trial { return .Done }
     if programs_in(p.app).len() > 0 { return .Again }
@@ -77,7 +77,7 @@ priv fn advance(cfg: Config, p: Place) -> Next needs { std.sys.Fs, std.sys.Env, 
     }
 }
 
-priv fn give_up(cfg: Config, p: Place, s: State, why: str) needs { std.sys.Fs, std.sys.Env } {
+priv fn give_up(cfg: Config, p: Place, s: State, why: str) needs { std.sys.Fs } {
     clear_state(p)
     remember(cfg) { mut m => m.news = .Some(.Failed { version: s.version.clone(), why: why.clone() }) }
 }
@@ -96,7 +96,7 @@ priv fn check_new(cfg: Config, app: str, version: str, sha256_of: str) needs { s
 
 /// Runs a new version only far enough to say its version. One that macOS won't start, or that's built wrong, would
 /// otherwise never get to the point where it could be undone.
-priv fn probe(app: str, version: str) needs { std.sys.Process, Mac } fails { Error } {
+pub fn probe(app: str, version: str) needs { std.sys.Process, Mac } fails { Error } {
     let c = std.sys.command("$app/Contents/MacOS/${info_of(app, "CFBundleExecutable")}")
     c.args = [HELPER, PROBE]
     c.cwd = "/"
@@ -140,7 +140,7 @@ priv fn exchange(p: Place) needs { std.sys.Fs } fails { Error } {
 }
 
 /// Puts the previous version back. `here` is the version that's in place.
-priv fn undo(cfg: Config, p: Place, s: State, here: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Mac } {
+priv fn undo(cfg: Config, p: Place, s: State, here: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } {
     if here == s.version {
         // Noted first: whatever happens next, it mustn't be offered again.
         remember(cfg) { mut m => m.undone = s.version.clone(); m.news = .Some(.Undone { version: s.version.clone() }) }

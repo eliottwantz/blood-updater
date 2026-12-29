@@ -77,7 +77,7 @@ priv fn Updater.usable(u: Updater) -> Place needs { Mac } fails { Error } {
 }
 
 /// Looks for a later version.
-pub fn Updater.check(u: Updater, look: Look) -> Found needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Mac } fails { Error } {
+pub fn Updater.check(u: Updater, look: Look) -> Found needs { std.sys.Fs, std.sys.Clock, Mac } fails { Error } {
     let _ = u.usable()?
     let bundle = fetch(manifest_url(u.cfg, look.beta)?, MAX_MANIFEST) { _ => true }?
     let r = read_release(check_bundle(bundle, u.cfg.key, u.cfg.project)?)?
@@ -215,17 +215,17 @@ pub fn Updater.settle(u: Updater) needs { std.sys.Fs, std.sys.Clock, Mac } {
 }
 
 /// What happened to an update since the app was last told, such as that it was undone. It's told once.
-pub fn Updater.news(u: Updater) -> Option<News> needs { std.sys.Fs, std.sys.Env } {
+pub fn Updater.news(u: Updater) -> Option<News> needs { std.sys.Fs } {
     let news = recall(u.cfg).news.clone()
     if news is .Some(_) { remember(u.cfg) { mut m => m.news = .None } }
     news
 }
 
 /// Never offers this version again, unless the user asks. A later one is.
-pub fn Updater.skip(u: Updater, version: str) needs { std.sys.Fs, std.sys.Env } { remember(u.cfg) { mut m => m.skipped = version.clone() } }
+pub fn Updater.skip(u: Updater, version: str) needs { std.sys.Fs } { remember(u.cfg) { mut m => m.skipped = version.clone() } }
 
 /// Doesn't offer this version for a while, unless the user asks.
-pub fn Updater.later(u: Updater, version: str, wait: std.time.Duration) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn Updater.later(u: Updater, version: str, wait: std.time.Duration) needs { std.sys.Fs, std.sys.Clock } {
     let until = (std.time.wall_ns() + wait.ns) / 1_000_000_000
     remember(u.cfg) { mut m => m.later = version.clone(); m.later_until = until }
 }

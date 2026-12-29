@@ -25,10 +25,10 @@ def until(what, seconds=20):
 
 
 class Server:
-    """Serves files from memory. `cut` closes the connection after so many bytes."""
+    """Serves files from memory. `cut` closes the connection after so many bytes, and `slow` waits so long after each 20th."""
 
     def __init__(self):
-        self.files, self.cut, self.asked = {}, {}, []
+        self.files, self.cut, self.slow, self.asked = {}, {}, {}, []
         me = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -41,8 +41,13 @@ class Server:
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
+                data = data[: me.cut.get(self.path, len(data))]
+                pause = me.slow.get(self.path, 0)
+                part = len(data) // 20 + 1 if pause else len(data) + 1
                 try:
-                    self.wfile.write(data[: me.cut.get(self.path, len(data))])
+                    for at in range(0, len(data), part):
+                        self.wfile.write(data[at : at + part])
+                        time.sleep(pause)
                 except OSError:
                     pass
 
@@ -98,13 +103,13 @@ class Kit:
         made = self.make(version, **more)
         shutil.copytree(made, self.app, symlinks=True)
 
-    def release(self, version, app=None, key=None, project=PROJECT, min_macos="15.0", ident=ID, notes=None, change=None, since=(), **more):
+    def release(self, version, app=None, key=None, project=PROJECT, min_macos="15.0", ident=ID, notes=None, change=None, since=(), level="-19", window="--long=27", **more):
         """Signs a release and serves it as the latest one."""
         app = app or self.make(version, **more)
         out = pathlib.Path(tempfile.mkdtemp(dir=self.top, prefix=f"release-{version}."))
         size, sha = run(ROOT / "build/release", "pack", app, out / "app.tar").split()
         file = f"Dummy-{version}.tar.zst"
-        run("zstd", "-q", "-19", out / "app.tar", "-o", out / file)
+        run("zstd", "-q", level, out / "app.tar", "-o", out / file)
         extra = {
             "schema": 1, "bundle_id": ident, "min_macos": min_macos, "patches": [],
             "notes": notes or [{"version": version, "text": f"What's new in {version}"}],
@@ -115,7 +120,7 @@ class Kit:
             before = plistlib.loads((old / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
             old_tar, patch = out / f"{before}.tar", f"Dummy-{before}-to-{version}.patch"
             old_sha = run(ROOT / "build/release", "pack", old, old_tar).split()[1]
-            run("zstd", "-q", "-19", "--long=27", f"--patch-from={old_tar}", out / "app.tar", "-o", out / patch)
+            run("zstd", "-q", level, window, f"--patch-from={old_tar}", out / "app.tar", "-o", out / patch)
             extra["patches"].append({"file": patch, "size": (out / patch).stat().st_size, "from": before, "from_sha256": old_sha})
             assets += ["--resource", f"x-patch=asset:{out / patch}"]
             self.server.files[f"/{version}/{patch}"] = (out / patch).read_bytes()

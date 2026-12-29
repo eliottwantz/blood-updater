@@ -137,18 +137,15 @@ pub fn News.say(n: News) -> str {
     }
 }
 
-priv fn memory_at(cfg: Config) -> str needs { std.sys.Env } {
-    let dir = if cfg.notes.is_empty() { "${std.sys.Env.var("HOME") ?? ""}/Library/Application Support/${cfg.bundle_id}" } else { cfg.notes.clone() }
-    "$dir/updater.json"
-}
+priv fn memory_at(cfg: Config) -> str { "${cfg.notes}/updater.json" }
 
-priv fn recall(cfg: Config) -> Memory needs { std.sys.Fs, std.sys.Env } {
+priv fn recall(cfg: Config) -> Memory needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(memory_at(cfg)) ?? return Memory {}
     std.json.decode<Memory>(text) ?? Memory {}
 }
 
 /// Changes the notes. Losing them is never worth stopping an update for.
-priv fn remember(cfg: Config, change: (mut Memory) -> ()) needs { std.sys.Fs, std.sys.Env } {
+priv fn remember(cfg: Config, change: (mut Memory) -> ()) needs { std.sys.Fs } {
     let at = memory_at(cfg)
     std.sys.Fs.make_dir_all(std.path.parent(at) ?? return) ?? ()
     let m = recall(cfg)

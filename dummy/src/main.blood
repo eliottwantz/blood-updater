@@ -24,7 +24,7 @@ fn read_or(path: str, other: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_
 
 fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
 
-fn update(u: updater.Updater, dir: str, version: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, updater.Mac } {
+fn update(u: updater.Updater, dir: str, version: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, updater.Mac } {
     try {
         match u.check(asked: true)? {
             .Nothing => log(dir, "$version nothing")
@@ -40,8 +40,32 @@ fn update(u: updater.Updater, dir: str, version: str) needs { std.sys.Fs, std.sy
     } catch { e => log(dir, "$version error $e") }
 }
 
+/// Leaves it all to the updater, and logs what it says. Takes its orders from the file `order`.
+fn watch(u: updater.Updater, dir: str, version: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, updater.Mac } {
+    let orders = std.sync.Channel.unbounded<updater.Order>()
+    scope {
+        let t = fork { u.watch(updater.Habits { first_s: 0, every_s: if there("$dir/rare") { 1000 } else { 2 }, installs: !there("$dir/ask") }, orders) { e =>
+            // One line for a whole download.
+            if e is .Getting { got, all } && got < all { return }
+            log(dir, "$version event $e")
+        } }
+        while !there("$dir/quit") {
+            let path = "$dir/order"
+            let o = read_or(path, "")
+            if !o.is_empty() {
+                std.sys.Fs.remove(path) ?? ()
+                let _ = orders.send(match o { "skip" => .Skip, "install" => .Install, "stop" => .Stop, "later" => .Later { wait_s: 1000 }, _ => .Look })
+            }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        std.sync.Channel.close(orders)
+        let _ = std.tasks.Task.join(move t)
+    }
+    std.sync.Channel.release(move orders)
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, updater.Mac, Screen } {
+    provide { std.sys.Host, updater.Mac, std.tasks.Tasks = std.tasks.PoolTasks } {
         let exe = std.sys.Process.self_path() ?? return 9
         let contents = std.path.parent(std.path.parent(exe) ?? return 9) ?? return 9
         let dir = std.path.parent(std.path.parent(contents) ?? return 9) ?? return 9
@@ -68,10 +92,11 @@ pub fn main() -> u8 {
         if v != "1.0.0" { std.sys.Fs.write("$dir/new.txt", b"new".to_vec()) ?? () }
         match me.does {
             "crash" => { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9) ?? () }
-            "window" => Screen.window(700)
+            "window" => provide { Screen } { Screen.window(700) }
             "quit" => return 0
             _ => u.confirm()
         }
+        if args.contains("--watch") { watch(u, dir, v) }
         if args.contains("--update") { update(u, dir, v) }
         if args.contains("--relaunch") {
             try { u.relaunch(["--again", "it's \"quoted\""])?; log(dir, "$v relaunch"); return 0 } catch { e => log(dir, "$v error $e") }
