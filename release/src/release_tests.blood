@@ -61,7 +61,7 @@ test "asks for what it can't guess" {
 
 test "keeps names that GitHub would change out of addresses" {
     assert file_name("My App é") == "My-App---"
-    assert file_name("Oxblood_1.2") == "Oxblood_1.2"
+    assert file_name("App_1.2") == "App_1.2"
     assert window_for(1000) == 27
     assert window_for(200_000_000) == 28
     assert window_for(40_000_000_000) == 31

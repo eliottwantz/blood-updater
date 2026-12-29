@@ -4,7 +4,7 @@ namespace updater
 /// Who has to have signed an update with Apple's code signing, on top of packslip's signature.
 @derive(Eq, Show)
 pub enum Signer {
-    /// The Developer ID of this Apple team, such as `TU3N92HFXF`.
+    /// The Developer ID of this Apple team, such as `YOURTEAM01`.
     Team { id: str }
     /// Anybody, as long as the signature is intact. For apps signed for one Mac only, such as tests.
     /// An app that a team did sign never accepts less than that team, whatever this says.
@@ -22,7 +22,7 @@ pub enum Feed {
 
 /// One app. It's part of the program, never read from a file: whoever could change it could change the app.
 pub struct Config {
-    /// packslip's name for it, such as `github.com/eliottwantz/Oxblood`.
+    /// packslip's name for it, such as `github.com/you/App`.
     pub project: str
     /// What `packslip keygen` wrote to its `.pub` file.
     pub key: str

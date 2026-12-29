@@ -1,9 +1,25 @@
 # blood-updater
 
 Lets a macOS app written in Blood update itself: small patches in the background, two signatures that both have to be
-right, and the old version back if the new one doesn't start. `DESIGN.md` says why it works the way it does.
+right, and the old version back if the new one doesn't start.
 
 It's for Apple silicon and macOS 15 or later. Releases are on GitHub, or at any address.
+
+**It's new.** It's tested on a small app in temporary folders, and hasn't shipped a real release yet.
+
+## How it works
+
+1. **Look.** It gets the signed manifest of the latest release, and checks it with the public key built into the app.
+   An older version is never installed.
+2. **Download.** It gets a patch from the version that runs, or the whole app when no patch fits.
+3. **Check.** The size and SHA-256 have to match what was signed, and macOS has to accept the app as made by the same
+   Apple team.
+4. **Swap.** Once the app has quit, the two versions change places in one step, so a power cut leaves one or the other.
+5. **Prove itself.** If the new version's first start doesn't go well, the next one puts the old version back, with
+   the data it had, and never offers the bad one again.
+
+Releases are signed with [packslip](https://packslip.dev). The way updates work owes a lot to
+[mygo](https://mygo.run/docs/updates).
 
 ## In an app
 
@@ -70,6 +86,20 @@ cp "$dir/update-key.pub" path/to/app/      # public: it belongs in the app and i
 rm "$dir/update-key.key"                   # only after it said "same"
 ```
 
+## Security
+
+Two things have to be right: a signature by the app's own key, and Apple's code signing by the same team. Nothing
+downloaded is unpacked or patched before it matches what the key signed. Signatures are checked by `ed25519-dalek`, and
+hashes and downloads are left to macOS.
+
+What it doesn't protect against:
+
+- A server that keeps showing an old manifest can hide that there's an update. It can't make an app go back.
+- It doesn't ask Apple whether a certificate was revoked, so that it works offline.
+- A program that already runs as the same user can have the previous version put back.
+
+Nobody else has audited it yet.
+
 ## Working on it
 
 ```sh
@@ -82,3 +112,8 @@ DEVELOPER_ID=YOURTEAM01 mise run test:apps Teams   # the same, signed with a rea
 
 - `updater/`: the package apps use. `checker/`: its signature checker, in Rust, prebuilt in `updater/lib`.
 - `release/`: the release command. `dummy/` and `tests/`: the app the tests update, and the tests.
+
+## License
+
+MIT. The prebuilt checker contains Rust libraries by others, whose licenses are in
+`updater/lib/LICENSES.txt`. An app that uses this package has to come with that text too.

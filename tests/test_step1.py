@@ -355,7 +355,7 @@ class Refuses(Case):
     def test_an_app_for_a_team_refuses_one_signed_by_nobody(self):
         k = self.kit
         shutil.rmtree(k.app)
-        k.install(more={"team": "TU3N92HFXF"})
+        k.install(more={"team": "YOURTEAM01"})
         self.refused("macOS says its signature isn't right", lambda: k.release("1.1.0"))
 
 

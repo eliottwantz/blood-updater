@@ -99,7 +99,7 @@ class Releases(test_step1.Case):
             ("doesn't have this public key", k.make("1.1.0", does="window", key=(k.top / "other.pub").read_text()), [], {}),
             ("isn't signed with this app's key", good, [], {"key": ("--key", k.top / "other.key")}),
             ("failed", good, [], {"key": ("--key-command", "false")}),
-            ("signature isn't right", good, ["--team", "TU3N92HFXF"], {"rehearse": False}),
+            ("signature isn't right", good, ["--team", "YOURTEAM01"], {"rehearse": False}),
         ]
         for why, app, more, how in cases:
             with self.subTest(why):
