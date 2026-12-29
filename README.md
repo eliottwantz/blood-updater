@@ -60,6 +60,9 @@ Send `Look`, `Install`, `Stop`, `Skip`, `Later` or `Change` through `orders`, an
 that's ready is put in place after the app quits. To open the app again right after, call `u.relaunch(args)` and quit; if
 it doesn't quit after all, call `u.stay()`. `u.blocked()` says why a copy can't update itself, such as a development build.
 
+It looks every six hours, and the time the app was closed counts too, so opening the app again doesn't always look. With
+`Habits { at_open: true }`, it does.
+
 An app with a schedule of its own can call `u.check`, `u.install` and `u.settle` instead of `watch`.
 
 ## A release

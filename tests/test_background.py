@@ -136,3 +136,74 @@ class Background(test_step1.Case):
         self.says("Event.Found", "1.2.0")
         self.assertEqual(self.count("Event.Looking"), 2)
         self.quit(p)
+
+    def test_later(self):
+        k = self.kit
+        k.release("1.1.0")
+        p = self.watch("ask")
+        self.says("event Event.Found")
+        start = time.time()
+        self.order("later")
+        self.assertTrue(until(lambda: not (k.home / "order").exists(), 5))
+        time.sleep(0.3)
+        found, looked = self.count("Event.Found"), self.count("Event.Looking")
+        self.assertTrue(until(lambda: self.count("Event.Looking") > looked, 5))
+        self.assertEqual(self.count("Event.Found"), found)
+        # In an app that stays open, the first look after the wait offers it again.
+        self.assertTrue(until(lambda: self.count("Event.Found") > found, 15))
+        self.assertGreater(time.time() - start, 5)
+        self.quit(p)
+
+    def test_installs_what_was_put_off_and_asked_for_again(self):
+        k = self.kit
+        k.release("1.1.0")
+        p = self.watch("ask")
+        self.says("event Event.Found")
+        self.order("skip")
+        self.assertTrue(until(lambda: not (k.home / "order").exists(), 5))
+        time.sleep(0.3)
+        found = self.count("Event.Found")
+        self.order("look")
+        self.assertTrue(until(lambda: self.count("Event.Found") > found, 5))
+        # The app still shows it after it looked by itself.
+        looked = self.count("Event.Looking")
+        self.assertTrue(until(lambda: self.count("Event.Looking") > looked, 5))
+        time.sleep(0.3)
+        self.order("install")
+        self.says("event Event.Ready", "1.1.0")
+        self.quit(p)
+
+    def test_looks_each_time_it_opens(self):
+        k = self.kit
+        k.release("1.0.0")
+        p = self.watch("ask", "rare")
+        self.assertTrue(until(lambda: self.count("Event.Looking") == 1, 10))
+        time.sleep(0.5)
+        self.quit(p)
+        k.release("1.1.0")
+        # It looked a moment ago, so it doesn't when it opens again.
+        p = self.watch()
+        time.sleep(3)
+        self.quit(p)
+        self.assertEqual(self.count("Event.Looking"), 1)
+        # Unless it wants to.
+        p = self.watch("open")
+        self.says("event Event.Found", "1.1.0")
+        self.order("skip")
+        self.assertTrue(until(lambda: not (k.home / "order").exists(), 5))
+        time.sleep(1)
+        self.quit(p)
+        # Once, and nobody asked: it says nothing about what was skipped, no news, or no connection.
+        looked = 2
+        for release in ("1.1.0", "1.0.0", None):
+            if release:
+                k.release(release)
+            else:
+                k.server.files.clear()
+            p = self.watch()
+            looked += 1
+            self.assertTrue(until(lambda: self.count("Event.Looking") == looked, 10))
+            time.sleep(1.5)
+            self.quit(p)
+            self.assertEqual(self.count("Event.Looking"), looked)
+        self.assertEqual((self.count("Event.Found"), self.count("Event.Latest"), self.count("Event.Failed")), (1, 0, 0))

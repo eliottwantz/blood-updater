@@ -13,6 +13,8 @@ pub struct Habits {
     pub every_s: i64 = 21_600
     /// How long after the app opened it first looks: starting comes first.
     pub first_s: i64 = 10
+    /// Looks each time the app opens, even when it looked less than `every_s` ago.
+    pub at_open: bool = false
 }
 
 /// What the app asks for.
@@ -58,8 +60,9 @@ pub fn Updater.watch(u: Updater, move habits: Habits, orders: std.sync.Channel<O
     if u.ready() is .Some(v) { tell(.Ready { version: v.clone() }) }
     let h = habits
     let found: Option<Release> = .None
-    // The last time is remembered, so opening an app often doesn't look often.
-    let due = std.num.max(now_s() + h.first_s, recall(u.cfg).checked + h.every_s)
+    let due = now_s() + h.first_s
+    // The last time is remembered, so opening an app often doesn't look often, unless it wants that.
+    if !h.at_open { due = std.num.max(due, recall(u.cfg).checked + h.every_s) }
     // What was asked for during a download, the first one first.
     let waiting = std.VecDeque.new<Order>()
     // The previous version is removed soon after this one has proved itself.
@@ -86,7 +89,11 @@ pub fn Updater.watch(u: Updater, move habits: Habits, orders: std.sync.Channel<O
         match order {
             .None => if idle || now_s() < due { continue }
             .Some(.Look) => asked = true
-            .Some(.Install) => gets = true
+            .Some(.Install) => {
+                gets = true
+                // It may have been skipped or put off, and offered because the user asked. A look since then forgot it.
+                asked = found is .None
+            }
             .Some(.Stop) => continue
             .Some(.Skip) => { if found is .Some(r) { u.skip(r.version) }; found = .None; continue }
             .Some(.Later { wait_s }) => { if found is .Some(r) { u.later(r.version, std.time.seconds(wait_s)) }; found = .None; continue }

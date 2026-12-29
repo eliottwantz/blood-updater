@@ -44,7 +44,7 @@ fn update(u: updater.Updater, dir: str, version: str) needs { std.sys.Fs, std.sy
 fn watch(u: updater.Updater, dir: str, version: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, updater.Mac } {
     let orders = std.sync.Channel.unbounded<updater.Order>()
     scope {
-        let t = fork { u.watch(updater.Habits { first_s: 0, every_s: if there("$dir/rare") { 1000 } else { 2 }, installs: !there("$dir/ask") }, orders) { e =>
+        let t = fork { u.watch(updater.Habits { first_s: 0, every_s: if there("$dir/rare") { 1000 } else { 2 }, installs: !there("$dir/ask"), at_open: there("$dir/open") }, orders) { e =>
             // One line for a whole download.
             if e is .Getting { got, all } && got < all { return }
             log(dir, "$version event $e")
@@ -54,7 +54,7 @@ fn watch(u: updater.Updater, dir: str, version: str) needs { std.sys.Fs, std.sys
             let o = read_or(path, "")
             if !o.is_empty() {
                 std.sys.Fs.remove(path) ?? ()
-                let _ = orders.send(match o { "skip" => .Skip, "install" => .Install, "stop" => .Stop, "later" => .Later { wait_s: 1000 }, _ => .Look })
+                let _ = orders.send(match o { "skip" => .Skip, "install" => .Install, "stop" => .Stop, "later" => .Later { wait_s: 6 }, _ => .Look })
             }
             std.sys.Clock.sleep(std.time.millis(20))
         }

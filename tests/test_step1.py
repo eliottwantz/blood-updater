@@ -138,7 +138,9 @@ class Undoes(Case):
         self.assertTrue(until(lambda: any("news" in l for l in k.log())), k.log())
         k.idle()
         self.assertEqual(k.version(), "1.0.0")
-        lines = k.log()[-4:]
+        # This app can end before the helper sees that it opened, and is opened once more then.
+        lines = k.log()
+        lines = lines[max(i for i, l in enumerate(lines) if l.startswith("1.1.0")) + 1:]
         # The old version finds its own data, in the file, in the folder, and where there was none.
         self.has(lines, "1.0.0 data by-1.0.0 new false folder by-1.0.0")
         self.has(lines, "news News.Undone { version: 1.1.0 }")
