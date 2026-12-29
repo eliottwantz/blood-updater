@@ -1,0 +1,19 @@
+/// Makes and uploads a draft of an app that no team signed, which the release command itself refuses. For the tests, which
+/// put a stand-in for `gh` first in `PATH`: `draft STAND-IN APP KEY PUBLIC-KEY CHANGELOG OUT`.
+namespace dummy.draft
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, updater.Mac } {
+        let a = std.os.args()
+        // Never the real one.
+        if a.len() != 6 || std.sys.which("gh", .AllowScripts) != Option.Some(a[0].clone()) { std.sys.Stdio.eprintln("draft: it needs a stand-in for gh"); return 2 }
+        let o = release.Options {
+            app: a[1].clone(), key: a[2].clone(), public_key: a[3].clone(), changelog: a[4].clone(), out: a[5].clone()
+            project: "github.com/eliottwantz/Dummy", rehearse: true, log: .Some(false), draft: "0".repeat(40)
+        }
+        try { release.make(o)?; 0 } catch {
+            release.Failed { why } => { std.sys.Stdio.eprintln(why); 1 }
+            e => { std.sys.Stdio.eprintln("$e"); 1 }
+        }
+    }
+}

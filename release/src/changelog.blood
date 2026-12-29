@@ -1,0 +1,43 @@
+/// The notes of each version, from a `CHANGELOG.md` as https://keepachangelog.com has it: `## 1.2.0`, or
+/// `## [1.2.0] - 2026-12-28`.
+namespace release
+
+/// Enough for somebody who's been away for a long time, without making every manifest longer for it.
+const NOTES_MAX: u64 = 20
+
+/// The version a heading is for, or an empty text for another heading.
+priv fn version_of(line: str) -> str {
+    if !line.starts_with("## ") { return "" }
+    let first = line[3..].trim().split(" ")[0].clone()
+    let word = first.replace("[", "").split("]")[0].trim_matches("v")
+    if updater.compare(word, word) is .None { return "" }
+    word
+}
+
+/// Whether a line opens or closes a code block.
+priv fn is_fence(line: str) -> bool { line.trim().starts_with("```") || line.trim().starts_with("~~~") }
+
+/// The notes of `version` and of those before it, the newest first. Versions without notes are left out.
+pub fn notes_of(changelog: str, version: str) -> Vec<updater.Note> {
+    let all: Vec<updater.Note> = []
+    let at: str = ""
+    let text: str = ""
+    let in_code = false
+    let lines = changelog.replace("\r\n", "\n").split("\n")
+    // One more heading, to end the last one's notes.
+    lines.push("## ")
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        if is_fence(line) { in_code = !in_code }
+        if (!in_code || i + 1 == lines.len()) && line.starts_with("## ") {
+            if !at.is_empty() && !text.trim().is_empty() { all.push(updater.Note { version: at.clone(), text: text.trim() }) }
+            at = version_of(line)
+            text = ""
+        } else { text.push(line); text.push("\n") }
+    }
+    let out: Vec<updater.Note> = []
+    for n in all { if !updater.newer(n.version, version) { out.push(n.clone()) } }
+    out.sort_by { a, b => updater.compare(b.version, a.version) ?? Ordering.Equal }
+    out.truncate(std.num.min(out.len(), NOTES_MAX))
+    out
+}

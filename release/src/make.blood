@@ -1,0 +1,210 @@
+/// Makes, signs and checks the files of a release.
+namespace release
+
+/// One that's nearly as large as the whole app isn't worth its place.
+const WORTH: u64 = 80
+const DRAFT_WARNING: str = "Read it over and publish it there. Until then, no app sees it."
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+/// Runs a program and returns what it printed.
+priv fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Failed } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let out = try { std.sys.Process.run_status(c)? } catch { e => fail Failed { why: "can't run $program ($e)" } }
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail Failed { why: "$program failed:\n${out.stderr.trim()}\n${out.stdout.trim()}" } }
+    out.stdout.clone()
+}
+
+priv fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } { try { std.sys.Fs.read(path)? } catch { e => fail Failed { why: "can't read $path ($e)" } } }
+
+priv fn write(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Failed } { try { std.sys.Fs.write(path, data)? } catch { e => fail Failed { why: "can't write $path ($e)" } } }
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+priv fn leaf(path: str) -> str { let parts = path.split("/"); parts[parts.len() - 1].clone() }
+
+/// A name GitHub keeps as it is: it changes spaces and the like, and the addresses that were signed would be wrong.
+priv fn file_name(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        let good = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95
+        out.push_byte(if good { b } else { 45 })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// A version that was released before, unpacked from its release after the same checks an app does.
+priv struct Earlier { version: str, pack: Vec<u8>, sha256: str }
+
+priv fn read_earlier(dir: str, o: Options, key: str) -> Earlier needs { std.sys.Fs, updater.Mac } fails { Failed, updater.Error } {
+    let r = updater.read_release(updater.check_bundle(read("$dir/${updater.MANIFEST}")?, key, o.project)?)?
+    let data = read("$dir/${leaf(r.app.url)}")?
+    if updater.sha256(data) != r.app.sha256 { fail Failed { why: "the app in $dir isn't what was signed" } }
+    let pack = try { std.compress.zstd.decompress(data, r.pack_size)? } catch { e => fail Failed { why: "the app in $dir can't be read ($e)" } }
+    if updater.sha256(pack) != r.pack_sha256 { fail Failed { why: "the app in $dir isn't what was signed" } }
+    Earlier { version: r.version.clone(), pack: move pack, sha256: r.pack_sha256.clone() }
+}
+
+@derive(std.Json) priv struct Listed { tag_name: str, draft: bool = false, assets: Vec<Asset> = [] }
+@derive(std.Json) priv struct Asset { name: str }
+
+/// The tags of the last releases before `version` that apps can update to, the newest first.
+pub fn tags_before(list: str, version: str, most: u64) -> Vec<str> fails { Failed } {
+    let all = try { std.json.decode<Vec<Listed>>(list)? } catch { e => fail Failed { why: "can't read GitHub's list of releases ($e)" } }
+    let out: Vec<str> = []
+    for r in all {
+        let updates = r.assets.any { a => a.name == updater.MANIFEST }
+        if !r.draft && updates && updater.newer(version, r.tag_name.trim_matches("v")) { out.push(r.tag_name.clone()) }
+    }
+    out.sort_by { a, b => updater.compare(b.trim_matches("v"), a.trim_matches("v")) ?? Ordering.Equal }
+    out.truncate(std.num.min(out.len(), most))
+    out
+}
+
+/// The folders of the earlier releases, downloaded unless they were given.
+priv fn earlier_dirs(o: Options, repo: str, version: str, work: str) -> Vec<str> needs { std.sys.Process, std.sys.Stdio } fails { Failed } {
+    if o.previous.len() > 0 || (o.rehearse && o.draft.is_empty()) { return o.previous.clone() }
+    let list = run("gh", ["api", "repos/$repo/releases?per_page=100"])?
+    let taken = (std.json.decode<Vec<Listed>>(list) ?? []).any { r => r.tag_name == "v$version" }
+    if taken { fail Failed { why: "$repo already has a v$version release" } }
+    let out: Vec<str> = []
+    for tag in tags_before(list, version, o.patches)? {
+        say("Downloading $tag")
+        let dir = "$work/$tag"
+        let _ = run("gh", ["release", "download", tag.clone(), "--repo", repo.clone(), "--dir", dir.clone(), "--pattern", updater.MANIFEST, "--pattern", "*.tar.zst"])?
+        out.push(move dir)
+    }
+    out
+}
+
+priv fn zstd(from_file: str, to: str, base: Option<str>, window: u64) needs { std.sys.Process } fails { Failed } {
+    let args: Vec<str> = ["-q", "-f", "--ultra", "-22", from_file.clone(), "-o", to.clone()]
+    if base is .Some(b) { args.push("--patch-from=$b"); args.push("--long=$window") }
+    let _ = run("zstd", args)?
+}
+
+/// How far back a patch has to look: over all of the old version and the new one.
+priv fn window_for(bytes: u64) -> u64 {
+    let w: u64 = 27
+    while w < 31 && (1u64 << w.to_u32()) < bytes { w += 1 }
+    w
+}
+
+/// The Info.plist's text, which has to be there.
+priv fn told(app: str, key: str) -> str needs { updater.Mac } fails { Failed } {
+    let v = updater.info_of(app, key)
+    if v.is_empty() { fail Failed { why: "the app's Info.plist has no $key" } }
+    v
+}
+
+/// Everything about the app that would make its release useless, or impossible to update from.
+priv fn check_app(o: Options, key_line: str, pack: [u8]) needs { std.sys.Process, updater.Mac } fails { Failed, updater.Error } {
+    updater.check_signed(o.app, told(o.app, "CFBundleIdentifier")?, o.team)?
+    if !o.rehearse { let _ = run("xcrun", ["stapler", "validate", "-q", o.app.clone()])? }
+    updater.probe(o.app, told(o.app, "CFBundleShortVersionString")?)?
+    // An app with another key would refuse every later version.
+    if std.bytes.rfind(pack, std.bytes.of_str(key_line)) is .None { fail Failed { why: "the app doesn't have this public key in it, so it could never be updated" } }
+}
+
+pub fn make(o: Options) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, updater.Mac } fails { Failed, updater.Error } {
+    let version = told(o.app, "CFBundleShortVersionString")?
+    let bundle_id = told(o.app, "CFBundleIdentifier")?
+    let min_macos = told(o.app, "LSMinimumSystemVersion")?
+    if updater.compare(version, version) is .None || version.contains("+") { fail Failed { why: "the version should look like 1.2.3 or 1.3.0-beta.1, not '$version'" } }
+    let key = std.text.from_utf8_lossy(read(o.public_key)?)
+    let key_lines = key.trim().split("\n")
+    let key_line = key_lines[key_lines.len() - 1].trim()
+    let repo = o.project["github.com/".len()..].clone()
+    let notes = notes_of(std.text.from_utf8_lossy(read(o.changelog)?), version)
+    if notes.is_empty() || notes[0].version != version { fail Failed { why: "${o.changelog} has no notes for $version" } }
+
+    say("Checking ${leaf(o.app)} $version")
+    let pack = updater.pack(o.app)?
+    check_app(o, key_line, pack)?
+
+    // An old file would be uploaded with the new ones.
+    if exists(o.out) && !(std.sys.Fs.list(o.out) ?? []).is_empty() { fail Failed { why: "${o.out} isn't empty. Remove what's in it first, or give another --out" } }
+    try { std.sys.Fs.make_dir_all(o.out)? } catch { e => fail Failed { why: "can't make ${o.out} ($e)" } }
+    let work = run("mktemp", ["-d", "-t", "blood-updater-release"])?.trim()
+    defer drop_work(work)
+
+    let whole_name = leaf(o.app)
+    let name = file_name(std.text.strip_suffix(whole_name, ".app") ?? whole_name)
+    let pack_sha256 = updater.sha256(pack)
+    write("$work/new.tar", pack)?
+    let file = "$name-$version.tar.zst"
+    zstd("$work/new.tar", "${o.out}/$file", .None, 0)?
+    let whole = read("${o.out}/$file")?
+    if (std.compress.zstd.decompress(whole, pack.len()) ?? []) != pack { fail Failed { why: "the packed app can't be read back" } }
+    say("$file: ${whole.len()} bytes")
+
+    let patches: Vec<updater.Patch> = []
+    for dir in earlier_dirs(o, repo, version, work)? {
+        let e = read_earlier(dir, o, key)?
+        if !updater.newer(version, e.version) { fail Failed { why: "$dir has ${e.version}, which isn't before $version" } }
+        let patch = "$name-${e.version}-to-$version.patch"
+        write("$work/old.tar", e.pack)?
+        zstd("$work/new.tar", "$work/patch", .Some("$work/old.tar"), window_for(e.pack.len() + pack.len()))?
+        let data = read("$work/patch")?
+        // Tried the way an app does it, with the same code.
+        let got = std.compress.zstd.decompress_with_dict(data, std.compress.zstd.Dict.raw_content(e.pack), pack.len()) ?? []
+        if got != pack { fail Failed { why: "the patch from ${e.version} doesn't make $version" } }
+        if data.len() * 100 > whole.len() * WORTH { say("No patch from ${e.version}: it would be ${data.len()} bytes"); continue }
+        say("$patch: ${data.len()} bytes")
+        patches.push(updater.Patch { file: patch.clone(), size: data.len(), from: e.version.clone(), from_sha256: e.sha256.clone() })
+        write("${o.out}/$patch", data)?
+    }
+
+    let extra = updater.Extra {
+        schema: updater.SCHEMA, bundle_id: move bundle_id, min_macos: move min_macos
+        app: updater.Packed { file: file.clone(), size: whole.len(), pack_size: pack.len(), pack_sha256: pack_sha256.clone() }
+        patches: patches.clone(), notes: notes.clone()
+    }
+    let also: Vec<str> = []
+    for path in o.also {
+        if file_name(leaf(path)) != leaf(path) { fail Failed { why: "GitHub would rename ${leaf(path)}: use only letters, digits, dots, dashes and underscores" } }
+        also.push("${o.out}/${leaf(path)}")
+        write("${o.out}/${leaf(path)}", read(path)?)?
+    }
+    sign(o, version, repo, extra, also)?
+
+    // Read back as an app would, with the key it has.
+    let r = updater.read_release(updater.check_bundle(read("${o.out}/${updater.MANIFEST}")?, key, o.project)?)?
+    if r.version != version || r.pack_sha256 != pack_sha256 || r.patches.len() != patches.len() || updater.sha256(whole) != r.app.sha256 { fail Failed { why: "what was signed isn't this release" } }
+    for (p, f) in r.patches { if updater.sha256(read("${o.out}/${p.file}")?) != f.sha256 { fail Failed { why: "what was signed isn't this release" } } }
+    say("Signed and checked: ${o.out}")
+    if !o.draft.is_empty() { upload(o, version, repo, notes[0].text)? }
+}
+
+priv fn drop_work(dir: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(dir) ?? () }
+
+/// packslip reads the private key from the command that prints it: it's never in a file, an argument or our memory.
+priv fn sign(o: Options, version: str, repo: str, extra: updater.Extra, also: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { Failed } {
+    let key_command = if o.key_command.is_empty() { "cat \"$$BLOOD_UPDATER_KEY_FILE\"" } else { o.key_command.clone() }
+    let args: Vec<str> = [
+        "BLOOD_UPDATER_KEY_FILE=${o.key}", "bash", "-c", "set -o pipefail; key=$$1; shift; bash -c \"$$key\" | packslip \"$$@\"", "sign", key_command
+        "create", "--key", "/dev/stdin", "--project", o.project.clone(), "--version", version.clone()
+        "--url-base", if o.url_base.is_empty() { "https://github.com/$repo/releases/download/v$version" } else { o.url_base.clone() }, "--out", o.out.clone()
+        "--extension", "${updater.EXTENSION}=${std.json.encode(extra)}"
+    ]
+    if o.log == Option.Some(false) { args.push("--no-log") }
+    for p in extra.patches { args.push("--resource"); args.push("x-patch=asset:${o.out}/${p.file}") }
+    args.push("${o.out}/${extra.app.file}:darwin/arm64")
+    for path in also { args.push("$path:darwin/arm64") }
+    say("Signing")
+    let _ = run("/usr/bin/env", args)?
+}
+
+/// Uploads everything to a draft, the manifest last: nothing points to files that aren't there yet.
+priv fn upload(o: Options, version: str, repo: str, text: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed } {
+    say("Uploading a draft release to $repo")
+    let args: Vec<str> = ["release", "create", "v$version", "--repo", repo.clone(), "--draft", "--target", o.draft.clone(), "--title", version.clone(), "--notes", text.clone()]
+    if version.contains("-") { args.push("--prerelease") }
+    let files = try { std.sys.Fs.list(o.out)? } catch { e => fail Failed { why: "can't read ${o.out} ($e)" } }
+    for f in files { if f.name != updater.MANIFEST { args.push("${o.out}/${f.name}") } }
+    let at = run("gh", args)?
+    let _ = run("gh", ["release", "upload", "v$version", "--repo", repo.clone(), "${o.out}/${updater.MANIFEST}"])?
+    say(at.trim())
+    say(DRAFT_WARNING)
+}

@@ -1,0 +1,68 @@
+namespace release
+
+const LOG: str = """
+    # Changelog
+
+    ## [Unreleased]
+    - soon
+
+    ## [1.10.0](https://x) - 2026-12-28
+    - ten
+
+    ```md
+    ## 9.9.9
+    ```
+
+    ## v1.9.0
+    nine
+
+    ## 1.8.0
+
+    ## 1.2.0-beta.1 (2026-01-01)
+    beta
+    ## Thanks
+    everybody
+    """
+
+test "reads the notes of each version" {
+    let n = notes_of(LOG, "1.10.0")
+    assert n.len() == 3
+    assert n[0].version == "1.10.0"
+    assert n[0].text.starts_with("- ten") && n[0].text.contains("## 9.9.9")
+    assert n[1] == (updater.Note { version: "1.9.0", text: "nine" })
+    assert n[2] == (updater.Note { version: "1.2.0-beta.1", text: "beta" })
+    assert notes_of(LOG, "1.9.0").len() == 2
+    assert notes_of("", "1.0.0").len() == 0
+}
+
+test "picks the last versions apps can update from" {
+    let a = r#"{"assets":[{"name":"packslip.sigstore.json"}],"tag_name":"#
+    let list = "[$a\"v1.9.0\"},$a\"v1.10.0\"},$a\"v1.2.0\"},$a\"v2.0.0\"},$a\"v1.11.0\",\"draft\":true},{\"tag_name\":\"v1.10.1\"}]"
+    assert tags_before(list, "1.12.0", 2)? == ["v1.10.0", "v1.9.0"]
+    assert tags_before("[]", "1.0.0", 3)?.is_empty()
+}
+
+/// What it says to these options, after the ones that are always needed.
+priv fn why(more: [str]) -> str {
+    let all: Vec<str> = ["--app", "A.app", "--project", "github.com/a/b", "--public-key", "k.pub"]
+    for x in more { all.push(x.clone()) }
+    try { let _ = read_options(all)?; "" } catch { e => e.why.clone() }
+}
+
+test "asks for what it can't guess" {
+    assert why(["--key-command", "x", "--no-log", "--team", "T"]) == ""
+    assert why(["--key-command", "x", "--no-log"]).contains("--team")
+    assert why(["--key-command", "x", "--rehearse"]).contains("--log or --no-log")
+    assert why(["--no-log", "--rehearse"]).contains("--key-command or --key")
+    assert why(["--key", "x", "--log", "--rehearse", "--draft", "a".repeat(40)]).contains("rehearsal")
+    assert why(["--key", "x", "--log", "--team", "T", "--draft", "main"]).contains("full commit")
+    assert why(["--what", "x"]).contains("isn't an option")
+}
+
+test "keeps names that GitHub would change out of addresses" {
+    assert file_name("My App é") == "My-App---"
+    assert file_name("Oxblood_1.2") == "Oxblood_1.2"
+    assert window_for(1000) == 27
+    assert window_for(200_000_000) == 28
+    assert window_for(40_000_000_000) == 31
+}

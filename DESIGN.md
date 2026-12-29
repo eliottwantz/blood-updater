@@ -76,10 +76,31 @@ version. Otherwise it may not be able to read what the new one wrote.
   Not decided for real releases; tests always use `--no-log`.
 - packslip's `install` refuses key-signed github.com projects. That doesn't matter here, as our updater does the installing.
 
+## Built, and how
+
+Steps 1 to 3 are done. `README.md` says how an app and a release use them.
+
+- **The pack.** An app is packed as a tar made in a fixed way (sorted, no times or owners, two modes). Its SHA-256 is
+  signed, a patch goes from one pack to another, and an installed app gives the same pack as at release time.
+- **The swap** is one exchange of two folders (`RENAME_SWAP`), so there's always a whole app in place. Which version that
+  is gets read from its Info.plist and never from notes, so a power cut can't make the two disagree.
+- **The helper** is the app's own program, started with an argument that `begin` handles. It waits until every copy of
+  the app has quit.
+- **Before the swap** the new version is started once with an argument that only prints its version. One that can't
+  start at all is refused while the old one is still in place.
+- **A Mac that goes down** during the first start says nothing about the app, so that start gets one more try.
+- **Sizes** aren't in packslip's statement, so they're in our extension of it, `develiott.com/updater`, with the notes,
+  the patches' starting versions and the lowest macOS.
+- **The checker** has no Rust standard library in it, which brought it down to about 0.1 MB in an app.
+
 ## Not tested yet
 
-- The Apple team check, which needs a build signed with the user's Developer ID.
-- Swap, relaunch and rollback: the riskiest part, so it comes first.
+- Accepting an app of the right Apple team, which needs a build signed with the user's Developer ID. Refusing one that
+  no team signed is tested.
+- A real power cut: the tests kill the helper at each step instead.
+- `/Applications`, a second user account, and whether the Dock icon stays put.
+- A real release: `gh`, 1Password, a notarized app, and downloads from GitHub. The tests use a stand-in for `gh`, a
+  throwaway key and a server on this Mac.
 
 ## Order of work
 

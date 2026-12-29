@@ -1,0 +1,96 @@
+/// What the command is asked to do.
+namespace release
+
+pub const USAGE: str = """
+    usage: blood-updater-release make --app APP --project github.com/OWNER/REPO --public-key FILE [options]
+           blood-updater-release pack APP OUT.tar
+
+    make writes the files of a release to --out, signed: the whole app, a patch from each of the last versions, and
+    packslip.sigstore.json, which apps look for. It uploads nothing without --draft.
+
+      --app APP               the finished app: signed, notarized and stapled
+      --project NAME          packslip's name for it, the same as in the app
+      --public-key FILE       what packslip keygen wrote to its .pub file, the same as in the app
+      --key-command COMMAND   prints the private key, such as: op read "op://Private/App updates/private key"
+      --key FILE              the private key in a file, for tests
+      --team ID               the Apple team that has to have signed the app
+      --rehearse              accepts an app that isn't signed by a team or notarized; can't be used with --draft
+      --log, --no-log         whether the signature goes to packslip's public log, with the project's name
+      --changelog FILE        the notes of each version (default: CHANGELOG.md)
+      --also FILE             another file for people to download, such as a DMG; can be repeated
+      --previous DIR          a folder with an earlier release, instead of the ones on GitHub; can be repeated
+      --patches N             how many versions to make patches from (default: 3)
+      --out DIR               where to write (default: build/updates)
+      --url-base URL          where the files will be, when that isn't a release on GitHub
+      --draft COMMIT          uploads it all to a draft release on GitHub, for you to publish
+    """
+
+pub struct Options {
+    pub app: str = ""
+    pub project: str = ""
+    pub public_key: str = ""
+    pub key_command: str = ""
+    pub key: str = ""
+    pub team: str = ""
+    pub rehearse: bool = false
+    pub log: Option<bool> = .None
+    pub changelog: str = "CHANGELOG.md"
+    pub also: Vec<str> = []
+    pub previous: Vec<str> = []
+    pub patches: u64 = 3
+    pub out: str = "build/updates"
+    pub url_base: str = ""
+    pub draft: str = ""
+}
+
+/// Why there's no release.
+@derive(Show) pub struct Failed { pub why: str }
+
+pub fn read_options(args: [str]) -> Options fails { Failed } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i].clone()
+        i += 1
+        match name {
+            "--rehearse" => { o.rehearse = true; continue }
+            "--log" => { o.log = .Some(true); continue }
+            "--no-log" => { o.log = .Some(false); continue }
+            _ => {}
+        }
+        if i >= args.len() { fail Failed { why: "$name needs a value, or isn't an option" } }
+        let value = args[i].clone()
+        i += 1
+        match name {
+            "--app" => o.app = value.clone()
+            "--project" => o.project = value.clone()
+            "--public-key" => o.public_key = value.clone()
+            "--key-command" => o.key_command = value.clone()
+            "--key" => o.key = value.clone()
+            "--team" => o.team = value.clone()
+            "--changelog" => o.changelog = value.clone()
+            "--also" => o.also.push(value.clone())
+            "--previous" => o.previous.push(value.clone())
+            "--patches" => o.patches = std.num.parse_u64(value) ?? fail Failed { why: "--patches needs a number" }
+            "--out" => o.out = value.clone()
+            "--url-base" => o.url_base = value.clone()
+            "--draft" => o.draft = value.clone()
+            _ => fail Failed { why: "$name isn't an option" }
+        }
+    }
+    if o.app.is_empty() || o.project.is_empty() || o.public_key.is_empty() { fail Failed { why: "--app, --project and --public-key are needed" } }
+    if o.key.is_empty() == o.key_command.is_empty() { fail Failed { why: "it needs either --key-command or --key" } }
+    if o.log is .None { fail Failed { why: "choose --log or --no-log: whether the signature, with the project's name, goes to a public log that can't be undone" } }
+    if !o.url_base.is_empty() && !o.draft.is_empty() { fail Failed { why: "a draft on GitHub has its own addresses, so --url-base can't be used with it" } }
+    if o.rehearse && !o.draft.is_empty() { fail Failed { why: "a rehearsal can't be uploaded" } }
+    if !o.rehearse && o.team.is_empty() { fail Failed { why: "--team is needed, or --rehearse" } }
+    if !o.draft.is_empty() && !is_commit(o.draft) { fail Failed { why: "--draft needs the full commit the app was built from" } }
+    if !o.project.starts_with("github.com/") || o.project.split("/").len() != 3 { fail Failed { why: "the project should look like github.com/owner/repo" } }
+    o
+}
+
+priv fn is_commit(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for c in s.chars() { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false } }
+    true
+}
