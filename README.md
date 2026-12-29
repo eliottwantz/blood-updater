@@ -26,7 +26,7 @@ Releases are signed with [packslip](https://packslip.dev). The way updates work 
 Add it to `package.blood`, and run `blood pkg lock`:
 
 ```blood
-Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.2.0", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
+Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.2.1", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
 ```
 
 Then call `begin` before anything else in `main`:
