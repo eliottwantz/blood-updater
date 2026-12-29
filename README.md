@@ -46,14 +46,15 @@ An app with a schedule of its own can call `u.check`, `u.install` and `u.settle`
 
 ```sh
 build/release make --app App.app --project github.com/you/App --public-key update-key.pub --team YOURTEAM01 \
-    --key-command 'op document get "App update key" --vault Private' --no-log --draft "$(git rev-parse HEAD)"
+    --key-command 'op document get "App update key" --vault Private' --log --draft "$(git rev-parse HEAD)"
 ```
 
 Give it the finished app: signed, notarized and stapled. It needs notes for the version in `CHANGELOG.md` (`## 1.2.0`).
 It makes patches from the last three published versions, tries each one, signs, checks the result as an app would, and
 uploads a draft. Nothing reaches an app until you publish that draft. Without `--draft`, it uploads nothing.
 
-You have to choose `--log` or `--no-log`: with `--log`, the signature and the project's name go to a public log for good.
+Use `--log` for a real release: the signature and the project's name go to a public log for good, so a signature you didn't
+make can be noticed. `--no-log` is for tests.
 
 ## The key
 
@@ -76,6 +77,7 @@ mise run check          # types and style
 mise run test           # the parts
 mise run test:checker   # the signature checker, and that the prebuilt one matches its source (needs Rust)
 mise run test:apps      # updates a dummy app for real, in temporary folders
+DEVELOPER_ID=YOURTEAM01 mise run test:apps Teams   # the same, signed with a real certificate
 ```
 
 - `updater/`: the package apps use. `checker/`: its signature checker, in Rust, prebuilt in `updater/lib`.

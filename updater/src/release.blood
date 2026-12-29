@@ -55,6 +55,8 @@ pub struct Release {
     pub pack_sha256: str
     pub patches: Vec<(Patch, Remote)>
     pub notes: Vec<Note>
+    /// The signed manifest it was read from, which the helper checks again.
+    priv bundle: Vec<u8> = []
 }
 
 /// How two versions compare, or `None` when one isn't a version. Of versions with only another build, neither is newer.

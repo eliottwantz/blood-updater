@@ -5,6 +5,7 @@
 /// - `state.json`: the step it's at. Without it there's no update, whatever else is there.
 /// - `other`: the version that isn't in the app's place: the next one before the exchange, the previous one after it.
 ///   Its name doesn't end in `.app`, so that macOS never opens it.
+/// - `manifest`: the signed manifest of the new version. The rest of what's here only says how far an update is.
 /// - `data`: copies of the app's data files from before the new version's first start.
 /// - `proved`: the new version showed a window or quit normally.
 /// - `relaunch`: open the app again after the exchange, with these arguments.
@@ -44,6 +45,7 @@ priv struct State {
 pub struct Place { priv app: str, priv exe: str, priv parent: str, priv dir: str }
 
 pub fn Place.other(p: Place) -> str { "${p.dir}/other" }
+pub fn Place.manifest(p: Place) -> str { "${p.dir}/manifest" }
 pub fn Place.data(p: Place) -> str { "${p.dir}/data" }
 pub fn Place.after(p: Place) -> str { "${p.dir}/after" }
 pub fn Place.proved(p: Place) -> str { "${p.dir}/proved" }
@@ -85,6 +87,7 @@ priv fn save_state(p: Place, s: State) needs { std.sys.Fs } fails { Error } {
 priv fn clear_state(p: Place) needs { std.sys.Fs } {
     drop_path(p.state())
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(p.dir)) ?? ()
+    drop_path(p.manifest())
     drop_path(p.other())
     drop_path(p.data())
     drop_path(p.proved())
@@ -100,7 +103,7 @@ priv fn lock_state(p: Place) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Cloc
 priv fn make_place(p: Place) needs { std.sys.Fs, Mac } fails { Error } {
     if !there(p.dir) {
         try { std.sys.Fs.make_dir_all(p.dir)? } catch { e => fail io(e) }
-        let _ = Mac.set_mode(p.dir, 493)
+        let _ = Mac.set_mode(p.dir, 448)
     }
     if Mac.is_ours(p.dir) == 0 { fail .File { why: "${p.dir} belongs to somebody else" } }
 }

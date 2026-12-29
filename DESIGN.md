@@ -72,8 +72,8 @@ version. Otherwise it may not be able to read what the new one wrote.
 - Ship the checker prebuilt, with its source and a reproducible way to build it, so that apps don't need Rust.
 - A tar of an installed app may not equal the one made at release time (order, times, ownership, stapled ticket). Patch
   file by file, or rebuild the tar in a fixed way, and check every file of the result either way.
-- With `--no-log`, signatures stay out of the public Rekor log. Without it, packslip publishes the project's name there.
-  Not decided for real releases; tests always use `--no-log`.
+- Real releases are signed with `--log` (decided with the user): the signature and the project's name go to the public Rekor
+  log for good, so one the user didn't make can be noticed. Tests always use `--no-log`.
 - packslip's `install` refuses key-signed github.com projects. That doesn't matter here, as our updater does the installing.
 
 ## Built, and how
@@ -93,13 +93,39 @@ Steps 1 to 3 are done. `README.md` says how an app and a release use them.
   the patches' starting versions and the lowest macOS.
 - **The checker** has no Rust standard library in it, which brought it down to about 0.1 MB in an app.
 
+## Security review (2026-12-28)
+
+By the same author as the code, of the checker and the swap. It isn't an outside audit.
+
+**What holds.** Nothing from the network is unpacked, decompressed or patched before its SHA-256 matches one that the
+app's key signed. The checker looks at nothing but the envelope before that signature is good, refuses weak keys, and
+survives every cut and changed byte of a bundle. The Apple check asks for the Developer ID, team and bundle id, and was
+tried with a real certificate. None of the checker's 37 libraries had a known advisory (osv.dev).
+
+**Fixed.**
+
+- The helper trusted `state.json` for what to install. A program of the same user could have it put in an old, really
+  signed version with a known hole. It now checks the signed manifest again, and that the version is a later one.
+- An app started with only `--blood-updater` opened as usual, but wasn't counted as open, so it could be replaced
+  while it ran. That argument now never opens the app.
+- When a data file couldn't be set aside in an undo, such as on a full disk, what the new version wrote was lost. It's
+  now left where it is.
+- A disk error right after the exchange could leave the new version in place without a way back.
+- The hidden folder could be read by other users of the Mac.
+
+**Accepted.**
+
+- A server that keeps showing an old manifest can hide that there's an update. It can't make an app go back.
+- The Apple check doesn't ask Apple whether the certificate was revoked, so that it works offline. It takes both keys to
+  make an update, and a lost key means a new app.
+- A program of the same user can forge an undo, which puts back an old version if the same team signed it. It could
+  open that old version by itself anyway.
+
 ## Not tested yet
 
-- Accepting an app of the right Apple team, which needs a build signed with the user's Developer ID. Refusing one that
-  no team signed is tested.
 - A real power cut: the tests kill the helper at each step instead.
 - `/Applications`, a second user account, and whether the Dock icon stays put.
-- A real release: `gh`, 1Password, a notarized app, and downloads from GitHub. The tests use a stand-in for `gh`, a
+- A real release: `gh`, 1Password, a notarized app, `--log`, and downloads from GitHub. The tests use a stand-in for `gh`, a
   throwaway key and a server on this Mac.
 
 ## Order of work

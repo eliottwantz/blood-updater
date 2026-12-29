@@ -24,7 +24,7 @@ class Case(unittest.TestCase):
     def clean(self):
         """Nothing is left of an update."""
         self.assertIsNone(self.kit.state())
-        for left in ("other", "data", "proved", "relaunch", "work"):
+        for left in ("other", "manifest", "data", "proved", "relaunch", "work"):
             self.assertFalse((self.kit.dir / left).exists(), left)
 
 
@@ -311,11 +311,100 @@ class Refuses(Case):
         self.has(k.go(), "news News.Failed")
         self.clean()
 
+    def forged(self, change):
+        """A signed update waits, and another program of this user changes what's written about it."""
+        k = self.kit
+        k.release("1.1.0")
+        p = k.start("--update", "--stay")
+        self.assertTrue(until(lambda: any("ready" in l for l in k.log())))
+        change()
+        p.kill()
+        p.wait()
+        self.assertTrue(k.idle())
+        self.assertEqual(k.version(), "1.0.0")
+        self.has(k.go(), "news News.Failed")
+        self.clean()
+
+    def plant(self, version):
+        """Puts a real app of another version there, with a state that says it's the update."""
+        k = self.kit
+        app = k.make(version)
+        shutil.rmtree(k.dir / "other")
+        shutil.copytree(app, k.dir / "other", symlinks=True)
+        sha = run(ROOT / "build/release", "pack", app, k.top / "planted.tar").split()[1]
+        (k.dir / "state.json").write_text(json.dumps({**k.state(), "version": version, "sha256": sha}))
+
+    def test_an_old_version_put_in_the_place_of_an_update(self):
+        self.forged(lambda: self.plant("0.9.0"))
+
+    def test_an_old_version_with_its_own_signed_manifest(self):
+        def change():
+            self.kit.release("0.9.0")
+            self.plant("0.9.0")
+            (self.kit.dir / "manifest").write_bytes(self.kit.server.files["/latest"])
+        self.forged(change)
+
+    def test_a_later_version_that_was_never_signed(self):
+        self.forged(lambda: self.plant("1.2.0"))
+
+    def test_the_helpers_argument_never_opens_the_app(self):
+        k = self.kit
+        for args in ([], ["x"], ["install", "x"], ["probe", "x"]):
+            self.assertEqual(k.go("--blood-updater", *args), [])
+
     def test_an_app_for_a_team_refuses_one_signed_by_nobody(self):
         k = self.kit
         shutil.rmtree(k.app)
         k.install(more={"team": "TU3N92HFXF"})
         self.refused("macOS says its signature isn't right", lambda: k.release("1.1.0"))
+
+
+@unittest.skipUnless(os.environ.get("DEVELOPER_ID"), "needs DEVELOPER_ID, the team whose Developer ID to sign with")
+class Teams(Case):
+    """With a real certificate, so only when asked: DEVELOPER_ID=TEAM mise run test:apps Teams"""
+
+    def setUp(self):
+        super().setUp()
+        self.team = os.environ["DEVELOPER_ID"]
+        named = [l.split()[1] for l in run("security", "find-identity", "-v", "-p", "codesigning").splitlines() if "Developer ID Application" in l and f"({self.team})" in l]
+        self.sign = named[0]
+        self.kit.install(sign=self.sign, more={"team": self.team})
+
+    def test_updates_to_one_by_the_same_team(self):
+        k = self.kit
+        k.release("1.1.0", sign=self.sign, more={"team": self.team}, since=[k.top / "made-1.0.0-good" / NAME])
+        self.has(k.go("--update", "--relaunch"), "by Way.Patch")
+        self.assertTrue(until(lambda: "1.1.0 end" in k.log()), k.log())
+        self.assertTrue(k.idle())
+        self.assertEqual(k.version(), "1.1.0")
+        self.assertIn(f"TeamIdentifier={self.team}", subprocess.run(["codesign", "-dv", k.app], capture_output=True, text=True).stderr)
+        self.has(k.go(), "1.1.0 start first=false")
+        self.clean()
+
+    def test_undoes_one_by_the_same_team(self):
+        k = self.kit
+        k.release("1.1.0", does="crash", sign=self.sign, more={"team": self.team})
+        self.has(k.go("--update"), "ready 1.1.0")
+        self.assertTrue(k.idle())
+        k.go()
+        k.go()
+        self.assertTrue(k.idle())
+        self.assertEqual(k.version(), "1.0.0")
+
+    def test_refuses_one_signed_by_nobody(self):
+        k = self.kit
+        k.release("1.1.0", more={"team": self.team})
+        self.has(k.go("--update"), "macOS says its signature isn't right")
+        self.assertEqual(k.version(), "1.0.0")
+
+    def test_an_app_that_names_another_team_never_updates(self):
+        k = self.kit
+        for team in ("", "AAAAAAAAAA"):
+            shutil.rmtree(k.app)
+            k.install(sign=self.sign, more={"team": team})
+            k.release("1.1.0", sign=self.sign, more={"team": self.team})
+            self.has(k.go("--update"), "Blocked.Setup")
+            self.assertEqual(k.version(), "1.0.0")
 
 
 class Places(Case):

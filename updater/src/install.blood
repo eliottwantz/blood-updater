@@ -70,6 +70,8 @@ priv fn advance(cfg: Config, p: Place) -> Next needs { std.sys.Fs, std.sys.Clock
     try { swap(cfg, p, s)? } catch {
         Error.Refused { why } => { give_up(cfg, p, s, why); .Done }
         e => {
+            // It's in place all the same, so it has to prove itself.
+            if version_at(p.app) == s.version { begin_trial(p, s) ?? (); return .Done }
             let t = State { tries: s.tries + 1, phase: .Ready, ..s.clone() }
             if t.tries >= MAX_TRIES { give_up(cfg, p, s, e.say()) } else { save_state(p, t) ?? () }
             .Done
@@ -107,7 +109,16 @@ pub fn probe(app: str, version: str) needs { std.sys.Process, Mac } fails { Erro
 
 priv fn said_version(version: str) -> str { "blood-updater $version" }
 
+/// Checks that the app's key signed the version that waits. `state.json` alone could have been written by any program
+/// this user runs, to have the app replaced with an old version that a hole was found in.
+priv fn check_signed_for(cfg: Config, p: Place, s: State) needs { std.sys.Fs, Mac } fails { Error } {
+    let bundle = try { std.sys.Fs.read(p.manifest())? } catch { e => fail io(e) }
+    let r = read_release(check_bundle(bundle, cfg.key, cfg.project)?)?
+    if r.version != s.version || r.pack_sha256 != s.sha256 || r.bundle_id != cfg.bundle_id || !newer(r.version, s.from) { fail .Refused { why: "it isn't the update that was signed" } }
+}
+
 priv fn swap(cfg: Config, p: Place, s: State) -> Next needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Mac } fails { Error } {
+    check_signed_for(cfg, p, s)?
     check_new(cfg, p.other(), s.version, s.sha256)?
     drop_path(p.proved())
     keep_data(cfg, p)?
@@ -132,11 +143,10 @@ priv fn swap(cfg: Config, p: Place, s: State) -> Next needs { std.sys.Fs, std.sy
 
 /// Exchanges the app with `other` in one step: at no point is there no app, or half of one.
 priv fn exchange(p: Place) needs { std.sys.Fs } fails { Error } {
-    try {
-        std.sys.Fs.exchange(p.other(), p.app)?
-        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(p.parent))?
-        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(p.dir))?
-    } catch { e => fail io(e) }
+    try { std.sys.Fs.exchange(p.other(), p.app)? } catch { e => fail io(e) }
+    // Done, whatever these say. They only matter if the power goes now, and then the app itself says what's in place.
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(p.parent)) ?? ()
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(p.dir)) ?? ()
 }
 
 /// Puts the previous version back. `here` is the version that's in place.
@@ -200,7 +210,12 @@ priv fn put_data_back(p: Place) needs { std.sys.Fs, Mac } {
     for i in 0..all.len() {
         let k = all[i].clone()
         let aside = "${p.after()}/$i"
-        if there(k.path) && !there(aside) { let _ = Mac.copy(k.path, aside) }
+        if there(k.path) && !there(aside) {
+            // Whole or not at all. Without it, what the new version wrote stays: better than losing it.
+            let part = "$aside.part"
+            drop_path(part)
+            if Mac.copy(k.path, part) != 0 || (try std.sys.Fs.rename(part, aside)).is_err() { drop_path(part); continue }
+        }
         if !k.there { drop_path(k.path); continue }
         // Beside it first, so that the file is always whole.
         let next = "${k.path}.blood-updater"

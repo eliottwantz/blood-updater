@@ -79,7 +79,7 @@ class Kit:
     def app(self):
         return self.home / NAME
 
-    def make(self, version, does="good", ident=ID, more=None, key=None, inside=None, into=None):
+    def make(self, version, does="good", ident=ID, more=None, key=None, inside=None, into=None, sign=None):
         """Makes the app of a version, signed for this Mac only."""
         app = (into or self.top / f"made-{version}-{does}") / NAME
         shutil.rmtree(app.parent, ignore_errors=True) if not into else None
@@ -96,7 +96,8 @@ class Kit:
                 "CFBundleShortVersionString": version, "CFBundleVersion": version, "LSMinimumSystemVersion": "15.0", "LSUIElement": True,
                 "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
             }, f)
-        run("codesign", "--force", "--sign", "-", app)
+        # Without Apple's time stamp, which would tell a server of theirs about it.
+        run("codesign", "--force", "--sign", sign or "-", *(["--options", "runtime", "--timestamp=none"] if sign else []), app, timeout=60)
         return app
 
     def install(self, version="1.0.0", **more):

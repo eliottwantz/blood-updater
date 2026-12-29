@@ -80,7 +80,7 @@ priv fn Updater.usable(u: Updater) -> Place needs { Mac } fails { Error } {
 pub fn Updater.check(u: Updater, look: Look) -> Found needs { std.sys.Fs, std.sys.Clock, Mac } fails { Error } {
     let _ = u.usable()?
     let bundle = fetch(manifest_url(u.cfg, look.beta)?, MAX_MANIFEST) { _ => true }?
-    let r = read_release(check_bundle(bundle, u.cfg.key, u.cfg.project)?)?
+    let r = Release { bundle: bundle.clone(), ..read_release(check_bundle(bundle, u.cfg.key, u.cfg.project)?)? }
     if r.bundle_id != u.cfg.bundle_id { fail .Refused { why: "it's for another app" } }
     let now = std.time.wall_ns() / 1_000_000_000
     remember(u.cfg) { mut m => m.checked = now }
@@ -179,7 +179,7 @@ priv fn Updater.stage(u: Updater, p: Place, app: str, r: Release) needs { std.sy
     defer std.sys.Fs.Lock.release(move lock)
     if load_state(p) is .Some(s) && s.phase != Phase.Ready { fail .Unproven }
     clear_state(p)
-    try { std.sys.Fs.rename(app, p.other())? } catch { e => fail io(e) }
+    try { std.sys.Fs.write(p.manifest(), r.bundle)?; std.sys.Fs.rename(app, p.other())? } catch { e => fail io(e) }
     save_state(p, State { phase: .Ready, version: r.version.clone(), from: u.cfg.version.clone(), sha256: r.pack_sha256.clone() })?
     start_helper(p)?
 }
