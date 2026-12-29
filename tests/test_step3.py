@@ -116,6 +116,27 @@ class Releases(test_step1.Case):
         r, _ = self.make(k.make("1.1.0"), "--previous", one)
         self.assertIn("isn't what was signed", r.stderr)
 
+    def test_a_relative_path(self):
+        app = self.kit.make("1.0.0")
+        out = self.kit.top / "relative"
+        k = self.kit
+        run(ROOT / "build/release", "make", "--app", f"{app.parent.name}/{NAME}/", "--project", PROJECT, "--public-key", "test.pub", "--no-log", "--rehearse",
+            "--changelog", "log.md", "--out", "relative", "--key", "test.key", cwd=k.top, env=self.env)
+        self.assertTrue((out / "packslip.sigstore.json").exists())
+
+    def test_says_early_what_cant_go_along(self):
+        app = self.kit.make("1.0.0")
+        dmg = self.kit.top / "Dummy-1.0.0.dmg"
+        dmg.write_text("a disk image")
+        checksum = self.kit.top / "Dummy-1.0.0.dmg.sha256"
+        checksum.write_text("x")
+        for bad, why in ((checksum, "can't be signed with --also"), (self.kit.top / "none.dmg", "there's no")):
+            r, out = self.make(app, "--also", bad)
+            self.assertIn(why, r.stderr)
+            self.assertNotIn("Checking", r.stdout)
+            self.assertFalse(out.exists())
+        self.assertTrue((self.made(app, "--also", dmg) / dmg.name).exists())
+
     def test_never_overwrites_a_folder(self):
         k = self.kit
         app = k.make("1.0.0")

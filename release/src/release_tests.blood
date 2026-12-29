@@ -62,6 +62,10 @@ test "asks for what it can't guess" {
 test "keeps names that GitHub would change out of addresses" {
     assert file_name("My App é") == "My-App---"
     assert file_name("App_1.2") == "App_1.2"
+    assert unfit("out/App-1.2.0.dmg") is .None
+    assert unfit("App-1.2.0.tar.gz") is .None
+    assert unfit("My App.dmg") is .Some(_)
+    assert unfit("App-1.2.0.dmg.sha256") is .Some(_)
     assert window_for(1000) == 27
     assert window_for(200_000_000) == 28
     assert window_for(40_000_000_000) == 31

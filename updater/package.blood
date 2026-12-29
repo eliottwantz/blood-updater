@@ -1,7 +1,7 @@
 /// Lets a macOS app written in Blood update itself.
 Package {
-    name: "blood-updater"
-    version: "0.1.0"
+    name: "updater"
+    version: "0.1.1"
     src: "src"
     caps: [.Fs, .Process, .Env, .Clock, .Stdio]
     deps: [

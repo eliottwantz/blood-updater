@@ -23,7 +23,13 @@ Releases are signed with [packslip](https://packslip.dev). The way updates work 
 
 ## In an app
 
-Add `updater/` as a dependency, then call `begin` before anything else in `main`:
+Add it to `package.blood`, and run `blood pkg lock`:
+
+```blood
+Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.1.1", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
+```
+
+Then call `begin` before anything else in `main`:
 
 ```blood
 let u = match move updater.begin(updater.Config {
@@ -68,6 +74,9 @@ build/release make --app App.app --project github.com/you/App --public-key updat
 Give it the finished app: signed, notarized and stapled. It needs notes for the version in `CHANGELOG.md` (`## 1.2.0`).
 It makes patches from the last three published versions, tries each one, signs, checks the result as an app would, and
 uploads a draft. Nothing reaches an app until you publish that draft. Without `--draft`, it uploads nothing.
+
+`--also` adds an installer or archive for people to download, such as a DMG. It doesn't take a checksum file: the signed
+manifest already has the SHA-256 of each file.
 
 Use `--log` for a real release: the signature and the project's name go to a public log for good, so a signature you didn't
 make can be noticed. `--no-log` is for tests.

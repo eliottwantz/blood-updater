@@ -107,7 +107,25 @@ priv fn check_app(o: Options, key_line: str, pack: [u8]) needs { std.sys.Process
     if std.bytes.rfind(pack, std.bytes.of_str(key_line)) is .None { fail Failed { why: "the app doesn't have this public key in it, so it could never be updated" } }
 }
 
-pub fn make(o: Options) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, updater.Mac } fails { Failed, updater.Error } {
+/// What packslip can tell the kind of from its name.
+const KINDS: [str; 10] = [".dmg", ".pkg", ".zip", ".tar.gz", ".tgz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tar", ".7z"]
+
+/// Why a file can't go in a release, if it can't.
+pub fn unfit(path: str) -> Option<str> {
+    let name = leaf(path)
+    if file_name(name) != name { return .Some("GitHub would rename $name: use only letters, digits, dots, dashes and underscores") }
+    for k in KINDS { if name.ends_with(k) { return .None } }
+    .Some("$name can't be signed with --also, which takes installers and archives (${std.text.join(KINDS.to_vec(), ", ")}). A checksum isn't needed: the signed manifest has each file's")
+}
+
+pub fn make(given: Options) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, updater.Mac } fails { Failed, updater.Error } {
+    // Before anything slow.
+    for path in given.also {
+        if unfit(path) is .Some(why) { fail Failed { why: why.clone() } }
+        if !exists(path) { fail Failed { why: "there's no $path" } }
+    }
+    // The app is also started from another folder.
+    let o = Options { app: run("realpath", [given.app.clone()])?.trim(), ..given.clone() }
     let version = told(o.app, "CFBundleShortVersionString")?
     let bundle_id = told(o.app, "CFBundleIdentifier")?
     let min_macos = told(o.app, "LSMinimumSystemVersion")?
@@ -163,7 +181,6 @@ pub fn make(o: Options) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, upda
     }
     let also: Vec<str> = []
     for path in o.also {
-        if file_name(leaf(path)) != leaf(path) { fail Failed { why: "GitHub would rename ${leaf(path)}: use only letters, digits, dots, dashes and underscores" } }
         also.push("${o.out}/${leaf(path)}")
         write("${o.out}/${leaf(path)}", read(path)?)?
     }

@@ -17,7 +17,7 @@ pub const USAGE: str = """
       --rehearse              accepts an app that isn't signed by a team or notarized; can't be used with --draft
       --log, --no-log         whether the signature goes to packslip's public log, with the project's name
       --changelog FILE        the notes of each version (default: CHANGELOG.md)
-      --also FILE             another file for people to download, such as a DMG; can be repeated
+      --also FILE             another installer or archive for people to download, such as a DMG; can be repeated
       --previous DIR          a folder with an earlier release, instead of the ones on GitHub; can be repeated
       --patches N             how many versions to make patches from (default: 3)
       --out DIR               where to write (default: build/updates)
