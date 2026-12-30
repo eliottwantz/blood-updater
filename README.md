@@ -27,7 +27,7 @@ Releases are signed with [packslip](https://packslip.dev). The way updates work 
 Add it to `package.blood`, and run `blood pkg lock`. It works with Blood 0.0.26 and 0.0.27:
 
 ```blood
-Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.3.0", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
+Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.4.0", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
 ```
 
 Then call `begin` before anything else in `main`:
@@ -65,6 +65,79 @@ It looks every six hours, and the time the app was closed counts too, so opening
 `Habits { at_open: true }`, it does.
 
 An app with a schedule of its own can call `u.check`, `u.install` and `u.settle` instead of `watch`.
+
+## Its toast and notes
+
+`updater_ui` draws all of that for an app made with Blood's `ui`: what's found, the download, the restart, what went
+wrong, and the notes of the new version. It shows them with [blood-toast](https://github.com/eliottwantz/blood-toast),
+beside the app's own toasts. An app that wants its own look leaves it out, and draws the events of `watch` itself.
+
+![A new version, its download, and the restart](updater_ui/toasts.png)
+
+It needs three more lines in `package.blood`. The tag of `updater_ui` has to be the one of `updater`, and `toast` the
+version shown here: `blood pkg lock` refuses two versions of one package. It's given the same permissions as `updater`,
+which it uses, and does nothing with them itself.
+
+```blood
+Dep { name: "updater_ui", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.4.0", path: "updater_ui" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio] }
+Dep { name: "toast", source: .Git { url: "https://github.com/eliottwantz/blood-toast.git", tag: "v0.1.1", path: "toast" } }
+Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+```
+
+The state has an `Updates` and the toasts, and one message for each. `take` returns what the app has to do:
+
+```blood
+namespace app
+
+pub enum Msg {
+    Update(updater_ui.Event)
+    Toast(toast.Event)
+}
+
+pub struct State {
+    pub updates: updater_ui.Updates = updater_ui.Updates.new("App", "1.0.0")
+    pub toasts: toast.Toasts<Msg> = toast.Toasts.new<Msg>()
+    pub orders: Vec<updater.Order> = []
+    pub restart: bool = false
+    pub h: f32 = 500.0
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Update(e) => for need in s.updates.take(e) {
+            match need {
+                .Send { order } => s.orders.push(order)
+                // If something would be lost, take `.Held { why: "Finish what you're writing first" }` instead.
+                .Restart => s.restart = true
+                // Open the page of this version's release.
+                .Page { .. } => {}
+            }
+        }
+        .Toast(e) => s.toasts.take(e)
+    }
+    s.updates.show(mut s.toasts) { move e => .Update(move e) }
+    s.toasts.run(mut cmds) { move e => .Toast(move e) }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.button("look", "Check for updates", .Update(.Look))
+        s.toasts.draw(mut v, toast.Look.dark(), toast.Place {}) { move e => .Toast(move e) }
+        s.updates.draw_notes(mut v, toast.Look.dark(), s.h) { move e => .Update(move e) }
+    }
+}
+```
+
+After each message, the app's loop sends `orders` to `watch`, and passes on what `watch` says as
+`.Update(.Updater { event })`. For `restart`, it calls `u.relaunch(args)` and quits, or takes `.Held { why }` if that
+failed.
+
+- `Habits { installs: false }` goes with it: the toast asks before it downloads.
+- Set `updates.stuck` to what `u.blocked()` says, so that looking for an update explains why there can't be one.
+- For a shortcut, send `.Next`: it does what the toast offers. For the settings, `said()` and `button()` have the text
+  and the button.
+- `greet(ran)` says "Updated to 1.0.0" after an update. `ran` is the version that ran the last time, which the app remembers.
+- `draw_notes_with` leaves the text of the notes to the app, such as for its own Markdown.
 
 ## A release
 
@@ -126,7 +199,7 @@ DEVELOPER_ID=YOURTEAM01 mise run test:apps Teams   # the same, signed with a rea
 OLD_BUILD=path/to/build mise run test:apps         # the same, from an app built with an earlier version's `mise run build`
 ```
 
-- `updater/`: the package apps use. `checker/`: its signature checker, in Rust, prebuilt in `updater/lib`.
+- `updater/`: the package apps use. `updater_ui/`: its toast and notes. `checker/`: its signature checker, in Rust, prebuilt in `updater/lib`.
 - `release/`: the release command. `dummy/` and `tests/`: the app the tests update, and the tests.
 
 ## License

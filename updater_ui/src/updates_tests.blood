@@ -1,0 +1,195 @@
+namespace updater_ui
+
+priv enum M { U(Event), T(toast.Event), Below }
+
+priv struct S { u: Updates, t: toast.Toasts<M> = toast.Toasts.new<M>(), did: Vec<Need> = [], h: f32 = 500.0 }
+
+priv fn start() -> S { S { u: Updates.new("App", "1.0.0") } }
+
+priv fn on(mut s: S, move m: M, move cmds: ui.Cmds<M>) -> ui.Cmds<M> {
+    match move m {
+        .U(e) => for n in s.u.take(e) { s.did.push(n.clone()) }
+        .T(e) => s.t.take(e)
+        .Below => {}
+    }
+    s.u.show(mut s.t) { move e => .U(move e) }
+    s.t.run(mut cmds) { move e => .T(move e) }
+    cmds
+}
+
+priv fn go(mut s: S, all: Vec<Event>) { for e in all { let c = ui.Cmds.new<M>(); let _ = on(mut s, .U(e.clone()), move c) } }
+priv fn hear(e: updater.Event) -> Event { .Updater { event: e.clone() } }
+priv fn found(version: str) -> Event { hear(.Found { version: version.clone(), notes: [updater.Note { version: version.clone(), text: "- New\n- Fixed" }], size: 10 }) }
+priv fn failed() -> Event { hear(.Failed { error: .Network { why: "gone" } }) }
+
+/// What the toast that's up says and offers.
+priv fn up(s: S) -> str {
+    let .Some(t) = s.t.get(TOAST) else { return "" }
+    let out = t.text.clone()
+    if !t.note.is_empty() { out.push(" "); out.push(t.note) }
+    for a in [t.more, t.act, t.close] { if a is .Some(a) { out.push(" | "); out.push(a.label) } }
+    out
+}
+
+test "an update is downloaded when you ask, and then restarts the app" {
+    let s = start()
+    assert up(s) == "" && s.u.said() == "This is App 1.0.0" && s.u.button().msg == Event.Look
+    go(mut s, [hear(.Looking), found("2.0.0")])
+    assert up(s) == "App 2.0.0 is out | What's new | Download | Later" && s.did.is_empty()
+    go(mut s, [.Install, hear(.Getting { got: 5, all: 10 })])
+    assert s.did == [Need.Send { order: .Install }] && up(s) == "Downloading 2.0.0 50% | Stop the download" && s.u.button().msg == Event.Stop
+    go(mut s, [hear(.Ready { version: "2.0.0" })])
+    assert up(s) == "App 2.0.0 is ready | What's new | Restart | When I quit" && s.u.said() == "This is 1.0.0. App 2.0.0 is ready."
+    // Closed, it comes back before anything happens.
+    go(mut s, [.Hush])
+    assert up(s) == ""
+    go(mut s, [.Next])
+    assert s.did.len() == 1 && up(s).contains("Restart")
+    go(mut s, [.Next])
+    assert s.did.len() == 2 && s.did[1] == Need.Restart
+}
+
+test "an app that can't restart says why, and the offer comes back" {
+    let s = start()
+    go(mut s, [hear(.Ready { version: "2.0.0" }), .Install, .Held { why: "Finish what you're writing first" }])
+    assert up(s) == "Finish what you're writing first | Dismiss"
+    go(mut s, [.Hush])
+    assert up(s) == "App 2.0.0 is ready | Restart | When I quit"
+}
+
+test "a version can be put off, skipped or stopped" {
+    let s = start()
+    go(mut s, [found("2.0.0"), .Later, found("2.0.0"), .Notes { on: true }])
+    assert s.u.is_noting() && up(s) == ""
+    go(mut s, [.Skip])
+    assert !s.u.is_noting() && up(s) == "" && s.did == [Need.Send { order: .Later { wait_s: DAY_S } }, Need.Send { order: .Skip }]
+    go(mut s, [found("2.0.0"), .Install, .Stop, hear(.Failed { error: .Stopped })])
+    assert s.u.stage() is .Found && up(s).ends_with("Download | Later")
+    go(mut s, [.Install, failed()])
+    assert up(s).ends_with(" | Try again | Dismiss")
+    let n = s.did.len()
+    go(mut s, [.Next])
+    assert s.did.len() == n + 1 && s.u.stage() is .Getting
+}
+
+test "asking looks once, and says what came of it" {
+    let s = start()
+    go(mut s, [.Look, .Look])
+    assert s.did == [Need.Send { order: .Look }] && up(s) == "Checking for updates"
+    go(mut s, [hear(.Latest)])
+    assert up(s) == "App is up to date"
+    // It leaves by itself, and other events don't bring it back.
+    s.t.drop(TOAST)
+    go(mut s, [hear(.Looking)])
+    assert up(s) == ""
+    go(mut s, [.Look, hear(.Latest)])
+    assert up(s) == "App is up to date"
+    go(mut s, [.Look, failed(), .Next])
+    assert up(s) == "Checking for updates"
+    go(mut s, [hear(.NeedsMacos { version: "3.0.0", macos: "28" })])
+    assert up(s) == "App 3.0.0 is out, but needs macOS 28"
+}
+
+test "a copy that can't update itself says why" {
+    let s = start()
+    s.u.stuck = "Move it to Applications first."
+    go(mut s, [.Look])
+    assert s.did.is_empty() && up(s) == "Move it to Applications first."
+}
+
+test "what went wrong while it was closed is said before what's there now" {
+    let s = start()
+    go(mut s, [hear(.News { news: .Undone { version: "2.0.0" } }), found("3.0.0")])
+    assert up(s).starts_with("Version 2.0.0 didn't start")
+    // The shortcut doesn't download what isn't shown.
+    go(mut s, [.Next])
+    assert s.did.is_empty() && up(s).starts_with("App 3.0.0 is out")
+}
+
+test "a new version says so once" {
+    let s = start()
+    s.u.greet("")
+    go(mut s, [hear(.Looking)])
+    assert up(s) == ""
+    s.u.greet("0.9.0")
+    go(mut s, [hear(.Looking)])
+    assert up(s) == "Updated to 1.0.0 | What's new | Dismiss"
+    go(mut s, [.Page])
+    assert up(s) == "" && s.did == [Need.Page { version: "1.0.0" }]
+}
+
+test "the same percent isn't a new toast" {
+    let s = start()
+    go(mut s, [found("2.0.0"), .Install, hear(.Getting { got: 500, all: 1000 })])
+    assert up(s).contains("50%")
+    // Without it, a new one would show.
+    s.t.drop(TOAST)
+    go(mut s, [hear(.Getting { got: 501, all: 1000 })])
+    assert up(s) == ""
+    go(mut s, [hear(.Getting { got: 510, all: 1000 })])
+    assert up(s).contains("51%")
+    // Nothing is known of the size yet, or it's more than was said.
+    go(mut s, [hear(.Getting { got: 0, all: 0 })])
+    assert up(s).contains(" 0%")
+    go(mut s, [hear(.Getting { got: 20, all: 10 })])
+    assert up(s).contains("100%")
+}
+
+priv fn draw(s: S, mut v: ui.View<M>) {
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.button_box("below", "Below", .Fill, .Fill, ui.StyleId.none(), .Below)
+        s.t.draw(mut v, toast.Look.dark(), toast.Place {}) { move e => .T(move e) }
+        s.u.draw_notes(mut v, toast.Look.dark(), s.h) { move e => .U(move e) }
+    }
+}
+
+priv fn show(mut w: ui.Scene<M>, s: S) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn click(mut w: ui.Scene<M>, mut s: S, x: f32, y: f32) {
+    let _ = w.input_with(mut s, .Move { x, y }, draw, on)
+    let _ = w.input_with(mut s, .Down { x, y }, draw, on)
+    let _ = w.input_with(mut s, .Up { x, y }, draw, on)
+    show(mut w, s)
+}
+
+test "the notes open from the toast, and close beside them or with Escape" {
+    let (w, s) = (ui.Scene.open<M>(4096, 800.0, 500.0), start())
+    w.prefer(.Instant)
+    let card = ui.key("root").child("update-notes").child("hold").child("card")
+    go(mut s, [found("2.0.0")])
+    show(mut w, s)
+    let .Some(more) = w.rect_of(ui.key("root").child("toasts").child(TOAST).child("card").child("do").child("more")) else { assert false; return }
+    click(mut w, mut s, more.x + 10.0, more.y + 10.0)
+    let .Some(r) = w.rect_of(card) else { assert false; return }
+    assert s.u.is_noting() && r.w == NOTES_W && r.h < 260.0 && r.x == 120.0
+    // On the card is not beside it.
+    click(mut w, mut s, r.x + 40.0, r.y + 60.0)
+    assert s.u.is_noting()
+    click(mut w, mut s, 20.0, 20.0)
+    assert !s.u.is_noting() && up(s).contains("What's new")
+    go(mut s, [.Notes { on: true }])
+    show(mut w, s)
+    let _ = w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, on)
+    assert !s.u.is_noting()
+    go(mut s, [.Notes { on: true }])
+    show(mut w, s)
+    let .Some(yes) = w.rect_of(card.child("do").child("yes")) else { assert false; return }
+    click(mut w, mut s, yes.x + 10.0, yes.y + 10.0)
+    assert !s.u.is_noting() && s.did == [Need.Send { order: .Install }]
+}
+
+test "long notes scroll, and leave the window's edges free" {
+    let (w, s) = (ui.Scene.open<M>(4096, 800.0, 500.0), start())
+    w.prefer(.Instant)
+    let text = std.text.join(["- Line $i" for i in 0..90], "\n")
+    go(mut s, [hear(.Found { version: "2.0.0", notes: [updater.Note { version: "2.0.0", text }], size: 1 }), .Notes { on: true }])
+    show(mut w, s)
+    let .Some(r) = w.rect_of(ui.key("root").child("update-notes").child("hold").child("card")) else { assert false; return }
+    assert r.y > 20.0 && r.y + r.h < 480.0
+}
+
+test "Markdown's signs are left out" { assert plain("- **New** `x`") == "•  New x" && plain("## Fixed") == "Fixed" && plain("Plain #1") == "Plain #1" }

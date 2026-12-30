@@ -1,0 +1,261 @@
+/// What an app says about its updates, and what it does with the answers. `updater` does the work.
+///
+/// An app keeps an [[Updates]] in its state, and has one message of its own that carries an [[Event]]. It passes those to
+/// [[Updates.take]], does what that asks for, and then calls [[Updates.show]] to put it in its toasts.
+namespace updater_ui
+
+/// How far an update is.
+@derive(Copy, Eq, Show)
+pub enum Stage { None, Found, Getting, Ready }
+
+/// What happens to the updates.
+@derive(Eq, Show)
+pub enum Event {
+    /// What `Updater.watch` says.
+    Updater { event: updater.Event }
+    /// The user wants to know if there's a later version.
+    Look
+    /// Download what was found, or restart into what's ready.
+    Install
+    /// What a shortcut does: what the toast offers, or else a look. What can't be seen comes back first.
+    Next
+    Stop
+    /// Offer it again tomorrow.
+    Later
+    /// Don't offer this version again, unless the user looks.
+    Skip
+    /// Close what's said. What's ready still goes in place when the app quits.
+    Hush
+    /// Open or close the notes.
+    Notes { on: bool }
+    /// Show what's new in the version that runs.
+    Page
+    /// The app couldn't restart, or shouldn't now, and this is why.
+    Held { why: str }
+}
+
+/// What the app has to do.
+@derive(Eq, Show)
+pub enum Need {
+    /// Send it to `Updater.watch`.
+    Send { order: updater.Order }
+    /// Call `Updater.relaunch` and quit. If that can't be now, take an [[Event.Held]] that says why.
+    Restart
+    /// Open the page about this version.
+    Page { version: str }
+}
+
+pub struct Updates {
+    /// The app's, as people know it.
+    pub name: str
+    /// The one that runs.
+    pub version: str
+    /// Why this copy can't update itself, from `Updater.blocked`, or "".
+    pub stuck: str = ""
+    priv stage: Stage = .None
+    /// The later version.
+    priv next: str = ""
+    priv notes: Vec<updater.Note> = []
+    priv got: u64 = 0
+    priv all: u64 = 0
+    /// The user asked, and there's no answer yet.
+    priv looking: bool = false
+    /// The user closed it once it was ready.
+    priv hidden: bool = false
+    priv noting: bool = false
+    priv greeting: bool = false
+    priv say: str = ""
+    priv tone: Tone = .Good
+    /// What the toast showed last, so that it's only put up again when it changes.
+    priv shown: Option<toast.Toast<Event>> = .None
+}
+
+@derive(Copy)
+priv enum Tone {
+    Good
+    Hint
+    /// Something that may work the next time.
+    Retry
+    /// Something to do or know first. What there is to do comes back once it's closed.
+    Bad
+}
+
+/// The name of its toast.
+pub const TOAST: str = "update"
+const DAY_S: i64 = 24 * 3600
+
+pub fn Updates.new(name: str, version: str) -> Updates { Updates { name: name.clone(), version: version.clone() } }
+
+/// Says that this is a new version, if another one ran the last time. `ran` is that one, or "" for a first start. The
+/// app remembers it.
+pub fn Updates.greet(mut u: Updates, ran: str) { u.greeting = !ran.is_empty() && updater.newer(u.version, ran) }
+
+pub fn Updates.stage(u: Updates) -> Stage { u.stage }
+
+/// Whether the notes are open. See [[Updates.draw_notes]].
+pub fn Updates.is_noting(u: Updates) -> bool { u.noting }
+
+/// Of each version since this one, the newest first.
+pub fn Updates.notes_of(u: Updates) -> Vec<updater.Note> { u.notes.clone() }
+
+priv fn Updates.tell(mut u: Updates, text: str, tone: Tone) { u.looking = false; u.hidden = false; u.greeting = false; u.say = text.clone(); u.tone = tone }
+
+/// Another stage, about this version.
+priv fn Updates.enter(mut u: Updates, stage: Stage, next: str, move notes: Vec<updater.Note>) {
+    // What went wrong while the app was closed is said when it opens, just before what's there now.
+    if !(u.tone is .Bad) { u.say = "" }
+    u.stage = stage
+    u.next = next.clone()
+    u.notes = move notes
+    u.looking = false
+    u.hidden = false
+    u.greeting = false
+    if u.notes.is_empty() { u.noting = false }
+}
+
+/// Takes in what happened, and returns what the app has to do for it, in order.
+pub fn Updates.take(mut u: Updates, e: Event) -> Vec<Need> {
+    match e {
+        .Updater { event } => u.hear(event)
+        .Look => return u.look()
+        .Install => return u.install()
+        .Next => return if (u.stage is .Found || u.stage is .Ready) && (u.noting || u.is_offered()) { u.install() } else { u.look() }
+        .Stop => if u.stage is .Getting { return [.Send { order: .Stop }] }
+        .Later => return u.put_off(.Later { wait_s: DAY_S })
+        .Skip => return u.put_off(.Skip)
+        .Hush => {
+            if u.say.is_empty() && u.stage is .Ready { u.hidden = true }
+            u.say = ""
+            u.greeting = false
+        }
+        .Notes { on } => u.noting = on && !u.notes.is_empty()
+        .Page => { u.greeting = false; return [.Page { version: u.version.clone() }] }
+        .Held { why } => u.tell(why, .Bad)
+    }
+    []
+}
+
+/// Whether the toast offers to download or restart now.
+priv fn Updates.is_offered(u: Updates) -> bool { !u.hidden && (u.say.is_empty() || u.tone is .Retry) }
+
+priv fn Updates.hear(mut u: Updates, e: updater.Event) {
+    match e {
+        // It also looks by itself, which isn't worth a word.
+        .Looking => {}
+        .News { news } => u.tell(news.say(), .Bad)
+        .Latest => { u.enter(.None, "", []); u.tell("${u.name} is up to date", .Good) }
+        .Found { version, notes, .. } => u.enter(.Found, version, notes.clone())
+        .NeedsMacos { version, macos } => { u.enter(.None, "", []); u.tell("${u.name} $version is out, but needs macOS $macos", .Hint) }
+        .Getting { got, all } => { u.stage = .Getting; u.got = got; u.all = all }
+        // The notes are only known when it was found just now.
+        .Ready { version } => {
+            let notes: Vec<updater.Note> = if u.next == version { u.notes.clone() } else { [] }
+            u.enter(.Ready, version, move notes)
+        }
+        .Failed { error } => {
+            if u.stage is .Getting { u.stage = .Found }
+            u.tell(if error is .Stopped { "" } else { error.say() }, .Retry)
+        }
+    }
+}
+
+priv fn Updates.look(mut u: Updates) -> Vec<Need> {
+    u.greeting = false
+    if !u.stuck.is_empty() { let why = u.stuck.clone(); u.tell(why, .Hint); return [] }
+    // There's something already. It comes back if it was closed.
+    if !(u.stage is .None) { u.hidden = false; u.say = ""; return [] }
+    if u.looking { return [] }
+    u.say = ""
+    u.looking = true
+    [.Send { order: .Look }]
+}
+
+priv fn Updates.install(mut u: Updates) -> Vec<Need> {
+    if !(u.stage is .Found || u.stage is .Ready) { return [] }
+    u.noting = false
+    u.say = ""
+    u.hidden = false
+    if u.stage is .Ready { return [.Restart] }
+    u.stage = .Getting
+    u.got = 0
+    u.all = 0
+    [.Send { order: .Install }]
+}
+
+priv fn Updates.put_off(mut u: Updates, order: updater.Order) -> Vec<Need> {
+    if !(u.stage is .Found) { return [] }
+    u.enter(.None, "", [])
+    [.Send { order }]
+}
+
+priv fn Updates.title(u: Updates) -> str {
+    match u.stage { .None => "", .Found => "${u.name} ${u.next} is out", .Getting => "Downloading ${u.next}", .Ready => "${u.name} ${u.next} is ready" }
+}
+
+/// Which version this is, and what's there, for the settings.
+pub fn Updates.said(u: Updates) -> str {
+    if u.stage is .None { "This is ${u.name} ${u.version}" } else { "This is ${u.version}. ${u.title()}." }
+}
+
+/// The button beside [[Updates.said]].
+pub fn Updates.button(u: Updates) -> toast.Action<Event> {
+    match u.stage {
+        .None => toast.Action<Event> { label: "Check now", msg: .Look }
+        .Found => toast.Action<Event> { label: "Download", msg: .Install }
+        .Getting => toast.Action<Event> { label: "Stop", msg: .Stop }
+        .Ready => toast.Action<Event> { label: "Restart", msg: .Install }
+    }
+}
+
+/// What there is to say now, if anything.
+pub fn Updates.toast_now(u: Updates) -> Option<toast.Toast<Event>> {
+    // The notes have the same buttons.
+    if u.noting { return .None }
+    if u.looking { return .Some(toast.Toast<Event> { stay: .Always, ..toast.busy("Checking for updates") }) }
+    if !u.say.is_empty() {
+        return .Some(match u.tone {
+            .Good => toast.done(u.say)
+            .Hint => toast.hint(u.say)
+            .Bad => toast.Toast<Event> { stay: .Always, close: toast.action("Dismiss", .Hush), ..toast.bad(u.say) }
+            .Retry => toast.Toast<Event> { stay: .Always, act: toast.action("Try again", if u.stage is .Found { .Install } else { .Look }), close: toast.action("Dismiss", .Hush), ..toast.bad(u.say) }
+        })
+    }
+    let check: toast.Sign = .Symbol { name: "checkmark.circle.fill", ink: .Good }
+    let news: Option<toast.Action<Event>> = if u.notes.is_empty() { Option.None } else { toast.action("What's new", .Notes { on: true }) }
+    match u.stage {
+        .None => {}
+        .Found => return .Some(toast.Toast<Event> { sign: .Symbol { name: "arrow.down.app.fill", ink: .Good }, text: u.title(), more: move news, act: toast.action("Download", .Install), close: toast.action("Later", .Later), stay: .Always })
+        .Getting => {
+            // Whole percents, so it changes a hundred times at most.
+            let pct = if u.all == 0 { 0 } else { std.num.min<u64>(u.got, u.all) * 100 / u.all }
+            return .Some(toast.Toast<Event> { sign: .Ring { part: pct.to_f32() / 100.0 }, text: u.title(), note: "$pct%", close: toast.action("Stop the download", .Stop), stay: .Always })
+        }
+        .Ready => return if u.hidden { Option.None } else { .Some(toast.Toast<Event> { sign: move check, text: u.title(), more: move news, act: toast.action("Restart", .Install), close: toast.action("When I quit", .Hush), stay: .Always }) }
+    }
+    if !u.greeting { return .None }
+    .Some(toast.Toast<Event> { sign: move check, text: "Updated to ${u.version}", act: toast.action("What's new", .Page), close: toast.action("Dismiss", .Hush), stay: .Always })
+}
+
+priv fn same_action(a: Option<toast.Action<Event>>, b: Option<toast.Action<Event>>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return x.label == y.label && x.msg == y.msg } }
+    a is .None && b is .None
+}
+
+priv fn same(a: toast.Toast<Event>, b: toast.Toast<Event>) -> bool {
+    a.sign == b.sign && a.text == b.text && a.note == b.note && a.is_bad == b.is_bad && a.stay == b.stay && same_action(a.more, b.more) && same_action(a.act, b.act) && same_action(a.close, b.close)
+}
+
+priv fn wrapped<Msg>(a: Option<toast.Action<Event>>, wrap: (move Event) -> Msg) -> Option<toast.Action<Msg>> {
+    if a is .Some(x) { .Some(toast.Action<Msg> { label: x.label.clone(), msg: wrap(x.msg.clone()) }) } else { .None }
+}
+
+/// Puts what there is to say in the app's toasts, or takes it away. Call it after [[Updates.take]], and before
+/// `Toasts.run`. `wrap` makes the app's own message of an event.
+pub fn Updates.show<Msg>(mut u: Updates, mut toasts: toast.Toasts<Msg>, wrap: (move Event) -> Msg) {
+    let now = u.toast_now()
+    let .Some(t) = now else { u.shown = .None; toasts.drop(TOAST); return }
+    // One that left by itself doesn't come back.
+    if u.shown is .Some(was) { if same(t, was) { return } }
+    toasts.put(TOAST, toast.Toast<Msg> { sign: t.sign.clone(), text: t.text.clone(), note: t.note.clone(), is_bad: t.is_bad, more: wrapped(t.more, wrap), act: wrapped(t.act, wrap), close: wrapped(t.close, wrap), stay: t.stay })
+    u.shown = .Some(t.clone())
+}

@@ -1,0 +1,81 @@
+/// The notes of a new version, over the window.
+namespace updater_ui
+
+priv fn words<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) { v.text(key, text, v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })) }
+
+priv fn push<Msg>(mut v: ui.View<Msg>, key: str, label: str, look: toast.Look, strong: bool, move msg: Msg) {
+    let ink = if strong { look.good } else { look.text }
+    let much: f32 = if look.is_light { 1.0 } else { 0.6 }
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), radius: 7.0, pad: ui.Insets.xy(12.0, 6.0), color: .Some(ink)
+        bg: .Some(ink.with_alpha(if strong { 0.2 * much } else { 0.08 * much })), hover_bg: .Some(ink.with_alpha(0.28 * much)), pressed_bg: .Some(ink.with_alpha(0.38 * much))
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// A line without the signs of Markdown it may have.
+priv fn plain(line: str) -> str {
+    let t = line.replace("**", "").replace("`", "")
+    if t.starts_with("- ") || t.starts_with("* ") { "•  ${t[2..]}" } else if t.starts_with("#") { let at: u64 = 0; while at < t.len() && t.byte(at) == '#' { at += 1 }; t[at..].trim().clone() } else { t }
+}
+
+/// The text of a note, line by line. It's what [[Updates.draw_notes]] uses.
+pub fn plain_note<Msg>(mut v: ui.View<Msg>, note: updater.Note, look: toast.Look) {
+    let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(look.text) })
+    let lines = note.text.lines()
+    for i in 0..lines.len() { v.row_ix(i, ui.Box {}) { mut v => v.text_box("l", plain(lines[i]), .Fill, .Hug, st) } }
+}
+
+/// How wide the notes are, and what's around their text.
+pub const NOTES_W: f32 = 560.0
+const EDGE: f32 = 22.0
+
+/// About how high they are, so that short ones get a small card. Longer ones scroll.
+priv fn Updates.notes_h<Msg>(u: Updates, mut v: ui.View<Msg>) -> f32 {
+    let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+    let h: f32 = 0.0
+    for n in u.notes {
+        h += 40.0
+        for l in n.text.lines() { h += 18.0 * (1.0 + std.f32.floor(v.measure_text(plain(l), font) / (NOTES_W - 2.0 * EDGE - 16.0))) }
+    }
+    h
+}
+
+/// Draws the notes over the window while they're open. Call it last in a `stack` that fills the window, which is `h`
+/// high. `wrap` is the same as for [[Updates.show]].
+pub fn Updates.draw_notes<Msg: std.Clone + std.Storable>(u: Updates, mut v: ui.View<Msg>, look: toast.Look, h: f32, wrap: (move Event) -> Msg) {
+    u.draw_notes_with(mut v, look, h, wrap) { mut v, n => plain_note(mut v, n, look) }
+}
+
+/// The same, with the text of each note drawn by the app, such as with its own Markdown.
+pub fn Updates.draw_notes_with<Msg: std.Clone + std.Storable>(u: Updates, mut v: ui.View<Msg>, look: toast.Look, h: f32, wrap: (move Event) -> Msg, body: (mut ui.View<Msg>, updater.Note) -> ()) {
+    if !u.noting { return }
+    let shade = ui.Color.from_rgb(0x000000, if look.is_light { 0.22 } else { 0.5 })
+    v.stack("update-notes", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(shade) }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, wrap(.Notes { on: false }))
+        v.rect("back", ui.Box { h: .Fill })
+        v.on_click(wrap(.Notes { on: false }))
+        v.describe_click_label("Close")
+        v.col("hold", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let card = v.style(ui.Style { bg: .Some(look.ground), radius: 12.0, border_w: 1.0, border: .Some(look.text.with_alpha(0.13)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.45, clip_children: true })
+            v.col("card", ui.Box { w: .Fixed(NOTES_W), pad: ui.Insets.xy(EDGE, 18.0), gap: 12.0, style: card }) { mut v =>
+                // A click on it doesn't go to what closes it.
+                v.on_click(wrap(.Notes { on: true }))
+                words(mut v, "t", "What's new in ${u.name}", 16.0, ui.FACE_SEMIBOLD, look.text)
+                v.scroll("all", ui.Box { h: .Fixed(std.num.min<f32>(u.notes_h(mut v), std.num.max<f32>(h - 220.0, 80.0))) }) { mut v => for i in 0..u.notes.len() {
+                    let n = u.notes[i]
+                    v.col_ix(i, ui.Box { gap: 5.0, pad: ui.Insets { bottom: 14.0 } }) { mut v =>
+                        words(mut v, "v", n.version, 13.5, ui.FACE_SEMIBOLD, look.muted)
+                        v.col("n", ui.Box { gap: 2.0 }) { mut v => body(mut v, n) }
+                    }
+                } }
+                v.row("do", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    if u.stage is .Found { push(mut v, "skip", "Skip this version", look, false, wrap(.Skip)) }
+                    v.space()
+                    push(mut v, "no", "Close", look, false, wrap(.Notes { on: false }))
+                    if u.stage is .Found || u.stage is .Ready { let b = u.button(); push(mut v, "yes", b.label, look, true, wrap(b.msg.clone())) }
+                }
+            }
+        }
+    }
+}
