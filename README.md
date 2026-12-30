@@ -5,7 +5,8 @@ right, and the old version back if the new one doesn't start.
 
 It's for Apple silicon and macOS 15 or later. Releases are on GitHub, or at any address.
 
-**It's new.** It's tested on a small app in temporary folders, and hasn't shipped a real release yet.
+**It's new, and only one app uses it so far:** [Oxblood](https://github.com/eliottwantz/Oxblood), which has shipped several
+releases with it and really updated through them. The tests update a small app in temporary folders.
 
 ## How it works
 
