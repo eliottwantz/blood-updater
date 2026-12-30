@@ -24,7 +24,7 @@ Releases are signed with [packslip](https://packslip.dev). The way updates work 
 
 ## In an app
 
-Add it to `package.blood`, and run `blood pkg lock`. It needs Blood 0.0.26:
+Add it to `package.blood`, and run `blood pkg lock`. It works with Blood 0.0.26 and 0.0.27:
 
 ```blood
 Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.3.0", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
