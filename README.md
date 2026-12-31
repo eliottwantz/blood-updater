@@ -27,7 +27,7 @@ Releases are signed with [packslip](https://packslip.dev). The way updates work 
 Add it to `package.blood`, and run `blood pkg lock`. It works with Blood 0.0.26 and 0.0.27:
 
 ```blood
-Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.4.0", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
+Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.4.1", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
 ```
 
 Then call `begin` before anything else in `main`:
@@ -69,7 +69,7 @@ An app with a schedule of its own can call `u.check`, `u.install` and `u.settle`
 ## Its toast and notes
 
 `updater_ui` draws all of that for an app made with Blood's `ui`: what's found, the download, the restart, what went
-wrong, and the notes of the new version. It shows them with [blood-toast](https://github.com/eliottwantz/blood-toast),
+wrong, and the notes of the new version. It shows them with [`toast`](https://github.com/eliottwantz/blood-kin/tree/main/toast),
 beside the app's own toasts. An app that wants its own look leaves it out, and draws the events of `watch` itself.
 
 ![A new version, its download, and the restart](updater_ui/toasts.png)
@@ -79,8 +79,8 @@ version shown here: `blood pkg lock` refuses two versions of one package. It's g
 which it uses, and does nothing with them itself.
 
 ```blood
-Dep { name: "updater_ui", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.4.0", path: "updater_ui" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio] }
-Dep { name: "toast", source: .Git { url: "https://github.com/eliottwantz/blood-toast.git", tag: "v0.1.1", path: "toast" } }
+Dep { name: "updater_ui", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.4.1", path: "updater_ui" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio] }
+Dep { name: "toast", source: .Git { url: "https://github.com/eliottwantz/blood-kin.git", tag: "v0.2.0", path: "toast" } }
 Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
 ```
 

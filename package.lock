@@ -52,11 +52,11 @@ Lock {
     }
     LockedDep {
       name: "toast"
-      url: "https://github.com/eliottwantz/blood-toast.git"
-      version: "0.1.1"
-      ref: "refs/tags/v0.1.1"
-      commit: "c1a6dbb7b0406f179fd4816db05c81398c605b51"
-      hash: "blake3:ca5531f7102123855d338244d9b0d4f041654fb847377b47bdaa2cea1cadc001"
+      url: "https://github.com/eliottwantz/blood-kin.git"
+      version: "0.2.0"
+      ref: "refs/tags/v0.2.0"
+      commit: "ff9160ce681806177d0ca3bb9aa79f9eaf31ead6"
+      hash: "blake3:5ca912db6cbfc9eb3a5ced9be43eb126c70b6471984a1e1f321bc38a0e1315e2"
       path: "toast"
       deps: ["ui"]
     }
