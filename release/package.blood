@@ -1,7 +1,7 @@
 /// Makes the files of a release that the updater reads.
 Package {
     name: "blood-updater-release"
-    version: "0.4.2"
+    version: "0.4.3"
     src: "src"
     entry: "release.main"
     caps: [.Fs, .Process, .Env, .Clock, .Stdio]
