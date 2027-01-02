@@ -70,6 +70,16 @@ pub fn main() -> u8 {
 }
 '''
 
+# The README's app with the window only has to build: `test_window.py` opens the window.
+RUN_WINDOW = '''
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, updater_window.Mac } {
+        if std.os.args().len() > 1 { let s = State {}; run(mut s, updater_window.wake()) }
+        0
+    }
+}
+'''
+
 
 class Fetch(unittest.TestCase):
     def fetched(self):
@@ -111,19 +121,27 @@ class Fetch(unittest.TestCase):
         self.build(top, app, APP, f'Dep {{ name: "updater", source: .Git {{ url: "file://{repo}", tag: "v9.9.9", path: "updater" }}, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }}')
         self.assertEqual(run(top / "out", "--blood-updater", "probe").strip(), "blood-updater 3.2.1")
 
-    def test_the_readmes_app_with_the_toast(self):
+    def readme(self, package, show, more, pictures):
+        """Builds the README's app that has `package`, and lets it draw itself."""
         top, repo, app = self.fetched()
         blocks = re.findall(r"```blood\n(.*?)```", (ROOT / "README.md").read_text(), re.S)
-        deps = "".join(b for b in blocks if b.startswith("Dep "))
+        lines = [b for b in blocks if b.startswith("Dep ")]
+        deps = lines[0] + "".join(b for b in lines if f'"{package}"' in b)
         self.assertEqual(deps.count("blood-updater.git"), 2)
         deps = re.sub(r'url: "[^"]*blood-updater.git", tag: "[^"]*"', f'url: "file://{repo}", tag: "v9.9.9"', deps)
-        code, = [b for b in blocks if b.startswith("namespace app")]
+        code, = [b for b in blocks if b.startswith("namespace app") and f"{package}." in b]
         # A package that a package needs may only be in a local folder in tests.
         os.environ["BLOOD_PKG_ALLOW_LOCAL"] = "1"
         self.addCleanup(os.environ.pop, "BLOOD_PKG_ALLOW_LOCAL")
-        self.build(top, app, code + SHOW, deps + 'Dep { name: "ui.app", source: .Blood, allow_ffi: true }')
+        self.build(top, app, code + show, deps + more)
         run(top / "out", top)
-        self.assertEqual(len(list(top.glob("*.png"))), 5)
+        self.assertEqual(len(list(top.glob("*.png"))), pictures)
         if os.environ.get("SHOTS"):
             for f in top.glob("*.png"):
-                shutil.copy(f, os.environ["SHOTS"])
+                shutil.copy(f, pathlib.Path(os.environ["SHOTS"]) / f"{package}-{f.name}")
+
+    def test_the_readmes_app_with_the_toast(self):
+        self.readme("updater_ui", SHOW, 'Dep { name: "ui.app", source: .Blood, allow_ffi: true }', 5)
+
+    def test_the_readmes_app_with_the_window(self):
+        self.readme("updater_window", RUN_WINDOW, 'Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }\nDep { name: "ui.app", source: .Blood, allow_ffi: true }', 0)

@@ -1,1 +1,1 @@
-Workspace { members: ["updater", "updater_ui", "release", "dummy"] }
+Workspace { members: ["updater", "updater_ui", "updater_window", "release", "dummy"] }

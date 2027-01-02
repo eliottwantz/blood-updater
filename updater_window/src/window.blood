@@ -1,0 +1,126 @@
+/// What the window is told to show, and what comes back from it. `mac/bw_mac.m` draws it.
+namespace updater_window
+
+/// macOS's own windows. It has to be on the main thread.
+pub extern service Mac {
+    fn show(json: [u8]) = "bw_show"
+    fn wake() -> i32 = "bw_wake"
+    fn answer() -> i32 = "bw_answer"
+}
+
+@derive(Eq, Show, std.Json)
+priv struct Button {
+    label: str
+    /// What [[event_of]] makes of it.
+    answer: i64
+    /// The one that stands out.
+    strong: bool = false
+    /// Whether the Return key presses the one that stands out, and Escape the one that closes.
+    keys: bool = true
+    left: bool = false
+}
+
+/// A whole window.
+@derive(Eq, Show, std.Json)
+priv struct Told {
+    /// `offer`, `status`, or "" for none.
+    kind: str = ""
+    /// `light`, `dark`, or "" for what the Mac has.
+    look: str = ""
+    title: str = ""
+    text: str = ""
+    /// The part that's done, or one of the two below.
+    part: f64 = NO_BAR
+    buttons: Vec<Button> = []
+    notes: Vec<updater.Note> = []
+    /// 1 or 0 for a checkbox, and -1 for none.
+    auto: i64 = -1
+    asked: bool = false
+    /// Goes up each time the user asks, which brings the window to the front.
+    looks: i64 = 0
+}
+
+const NO_BAR: f64 = -2.0
+/// Nobody knows how long it takes.
+const BUSY: f64 = -1.0
+
+const INSTALL: i64 = 1
+const SKIP: i64 = 2
+const CLOSE: i64 = 3
+const AUTO_ON: i64 = 4
+const AUTO_OFF: i64 = 5
+const LOOK: i64 = 6
+
+fn event_of(answer: i64) -> Option<Event> {
+    match answer {
+        1 => .Some(.Install)
+        2 => .Some(.Skip)
+        3 => .Some(.Close)
+        4 => .Some(.Auto { on: true })
+        5 => .Some(.Auto { on: false })
+        6 => .Some(.Look)
+        _ => .None
+    }
+}
+
+/// Bytes as the Finder writes them, in the unit that fits all of it.
+priv fn amount(n: u64, all: u64) -> str {
+    if all < 1_000_000 { return "${n / 1000} KB" }
+    "${n / 1_000_000}.${n / 100_000 % 10} MB"
+}
+
+/// What the small window says: a title, and a line below it.
+fn Updates.said(u: Updates) -> (str, str) {
+    if !u.title.is_empty() { return (u.title.clone(), u.text.clone()) }
+    match u.stage {
+        .Getting => ("Downloading ${u.name} ${u.next}", if u.all == 0 { "Starting" } else { "${amount(std.num.min<u64>(u.got, u.all), u.all)} of ${amount(u.all, u.all)}" })
+        .Ready => ("${u.name} ${u.next} is ready to install", "${u.name} has to quit and open again. If you'd rather not now, it's installed when you quit.")
+        .None | .Found => ("Checking for updates", "")
+    }
+}
+
+fn Updates.told(u: Updates) -> Told {
+    let .Some(p) = u.pane else { return Told {} }
+    let look: str = if u.light is .Some(l) { if l { "light" } else { "dark" } } else { "" }
+    if p is .Offer {
+        return Told {
+            kind: "offer", look, looks: u.looks, asked: u.asked, notes: u.notes.clone(), auto: if u.auto is .Some(on) { if on { 1 } else { 0 } } else { -1 }
+            title: "A new version of ${u.name} is available", text: "${u.name} ${u.next} is out, and you have ${u.version}. Would you like to download it now?"
+            // It may come up just as the user types something else.
+            buttons: [Button { label: "Skip This Version", answer: SKIP, left: true }, Button { label: "Remind Me Later", answer: CLOSE, keys: u.asked }, Button { label: "Install Update", answer: INSTALL, strong: true, keys: u.asked }]
+        }
+    }
+    let (title, text) = u.said()
+    let works = u.works()
+    let part: f64 = if !works || u.stage is .Ready { NO_BAR } else if u.stage is .Getting { if u.all == 0 { 0.0 } else { std.num.min<u64>(u.got, u.all).to_f64() / u.all.to_f64() } } else { BUSY }
+    let buttons: Vec<Button> = if works {
+        if u.stage is .Ready { [Button { label: "Install on Quit", answer: CLOSE }, Button { label: "Install and Relaunch", answer: INSTALL, strong: true }] } else { [Button { label: "Cancel", answer: CLOSE }] }
+    } else if u.again is .Some(e) {
+        [Button { label: "Cancel", answer: CLOSE }, Button { label: "Try Again", answer: if e is .Install { INSTALL } else { LOOK }, strong: true }]
+    } else { [Button { label: "OK", answer: CLOSE, strong: true }] }
+    Told { kind: "status", look, looks: u.looks, title, text, part, buttons, asked: u.asked }
+}
+
+/// Opens, changes or closes the window, so that it shows what there is. Call it on the main thread, after
+/// [[Updates.take]]. It does nothing when nothing changed.
+///
+/// An offer that nobody asked for waits while another app is in front, and the Return key doesn't accept it.
+pub fn Updates.show(mut u: Updates) needs { Mac } {
+    let now = std.json.encode(u.told())
+    if now == u.shown { return }
+    u.shown = now.clone()
+    Mac.show(now)
+}
+
+/// What was pressed in the window since the last time. Pass each to [[Updates.take]].
+pub fn answers() -> Vec<Event> needs { Mac } {
+    let out: Vec<Event> = []
+    loop {
+        let n = Mac.answer()
+        if n == 0 { return out }
+        if event_of(n.to_i64()) is .Some(e) { out.push(e.clone()) }
+    }
+}
+
+/// A file descriptor with something to read when there are [[answers]], so that the app's loop can sleep until then.
+pub fn wake() -> i32 needs { Mac } { Mac.wake() }

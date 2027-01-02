@@ -27,7 +27,7 @@ Releases are signed with [packslip](https://packslip.dev). The way updates work 
 Add it to `package.blood`, and run `blood pkg lock`. It works with Blood 0.0.26 to 0.0.30:
 
 ```blood
-Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.4.3", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
+Dep { name: "updater", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.5.0", path: "updater" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
 ```
 
 Then call `begin` before anything else in `main`:
@@ -70,7 +70,8 @@ An app with a schedule of its own can call `u.check`, `u.install` and `u.settle`
 
 `updater_ui` draws all of that for an app made with Blood's `ui`: what's found, the download, the restart, what went
 wrong, and the notes of the new version. It shows them with [`toast`](https://github.com/eliottwantz/blood-kin/tree/main/toast),
-beside the app's own toasts. An app that wants its own look leaves it out, and draws the events of `watch` itself.
+beside the app's own toasts. For a window like Sparkle's instead, see [the next part](#a-window-like-sparkles). An app that
+wants its own look leaves both out, and draws the events of `watch` itself.
 
 ![A new version, its download, and the restart](updater_ui/toasts.png)
 
@@ -79,7 +80,7 @@ version shown here: `blood pkg lock` refuses two versions of one package. It's g
 which it uses, and does nothing with them itself.
 
 ```blood
-Dep { name: "updater_ui", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.4.3", path: "updater_ui" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
+Dep { name: "updater_ui", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.5.0", path: "updater_ui" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
 Dep { name: "toast", source: .Git { url: "https://github.com/eliottwantz/blood-kin.git", tag: "v0.2.2", path: "toast" }, allow_ffi: true }
 Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
 ```
@@ -138,6 +139,79 @@ failed.
   and the button.
 - `greet(ran)` says "Updated to 1.0.0" after an update. `ran` is the version that ran the last time, which the app remembers.
 - `draw_notes_with` leaves the text of the notes to the app, such as for its own Markdown.
+
+## A window like Sparkle's
+
+`updater_window` shows the same in a window of its own, for an app that people expect to work like other Mac apps: an
+offer with the notes, "Skip This Version" and "Remind Me Later", then the download, then "Install and Relaunch". It's
+made of macOS's own controls, with Liquid Glass buttons since macOS 26. So it needs neither `updater_ui` and `toast` nor
+Blood's `ui`.
+
+![The offer, with the notes of the new version](updater_window/offer.png)
+
+It needs one more line in `package.blood`, with the same tag as `updater`:
+
+```blood
+Dep { name: "updater_window", source: .Git { url: "https://github.com/eliottwantz/blood-updater.git", tag: "v0.5.0", path: "updater_window" }, caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
+```
+
+The state has an `Updates`, and a message for what happens to it. `take` returns what the app has to do:
+
+```blood
+namespace app
+
+pub enum Msg { Update(updater_window.Event) }
+
+pub struct State {
+    pub updates: updater_window.Updates = updater_window.Updates.new("App", "1.0.0")
+    pub orders: Vec<updater.Order> = []
+    pub restart: bool = false
+}
+
+pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Update(e) => for need in s.updates.take(e) {
+            match need {
+                .Send { order } => s.orders.push(order)
+                // If something would be lost, take `.Held { why: "Finish what you're writing first." }` instead.
+                .Restart => s.restart = true
+                // Remember it, and send `.Change { habits }`. It only comes when `updates.auto` is set.
+                .Auto { .. } => {}
+            }
+        }
+    }
+}
+
+pub fn draw(_s: State, mut v: ui.View<Msg>) { v.button("look", "Check for Updates…", .Update(.Look)) }
+
+/// The app's loop, on the main thread, inside `provide { updater_window.Mac, .. }`.
+pub fn run(mut s: State, wake: i32) needs { ui.WindowHost, updater_window.Mac } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(
+        mut s,
+        { _s, mut sh =>
+            sh.window(ui.app.MAIN, "App", 760.0, 500.0)
+            sh.fd(wake, .Update(.Wake))
+        },
+        { _w, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
+    ) {
+        for e in updater_window.answers() { let _ = r.send(mut s, ui.app.MAIN, .Update(e.clone()), { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) }
+        s.updates.show()
+        // And what it does for any app: send `s.orders` to `watch`, pass on what `watch` says as
+        // `.Update(.Updater { event })`, and restart.
+    }
+}
+```
+
+`wake` is what `updater_window.wake()` returned: something to read there means that a button was pressed.
+
+- `Habits { installs: false }` goes with it, unless the user chose otherwise. Set `updates.auto` to that choice, and the
+  offer has a checkbox for it. What's downloaded without asking is installed when the app quits, and no window opens.
+- An offer that nobody asked for waits while another app is in front, and the Return key doesn't accept it.
+- Set `updates.stuck` to what `u.blocked()` says, so that looking for an update explains why there can't be one.
+- Set `updates.light` when the app has its own light or dark look.
 
 ## A release
 
@@ -199,7 +273,7 @@ DEVELOPER_ID=YOURTEAM01 mise run test:apps Teams   # the same, signed with a rea
 OLD_BUILD=path/to/build mise run test:apps         # the same, from an app built with an earlier version's `mise run build`
 ```
 
-- `updater/`: the package apps use. `updater_ui/`: its toast and notes. `checker/`: its signature checker, in Rust, prebuilt in `updater/lib`.
+- `updater/`: the package apps use. `updater_ui/`: its toast and notes. `updater_window/`: the window like Sparkle's. `checker/`: its signature checker, in Rust, prebuilt in `updater/lib`.
 - `release/`: the release command. `dummy/` and `tests/`: the app the tests update, and the tests.
 
 ## License

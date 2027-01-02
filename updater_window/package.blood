@@ -1,0 +1,14 @@
+/// Shows an app's updates in a window of their own, the way Sparkle does.
+Package {
+    name: "updater_window"
+    version: "0.5.0"
+    src: "src"
+    caps: [.Fs, .Process, .Env, .Clock, .Stdio]
+    deps: [
+        Dep { name: "updater", caps: [.Fs, .Process, .Env, .Clock, .Stdio], allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["bw_*"]
+        macos: Link { c_sources: ["mac/bw_mac.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit"] }
+    }
+}

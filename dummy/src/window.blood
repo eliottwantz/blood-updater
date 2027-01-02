@@ -1,0 +1,109 @@
+/// Opens the window of `updater_window` for real, and presses its buttons. It writes what went wrong, if anything. With
+/// a folder as its argument, it leaves pictures there.
+namespace dummy.window
+
+extern service Hand {
+    fn pump(ms: u32) = "dm_pump"
+    fn press(label: [u8]) -> u32 = "dm_press"
+    fn close() = "dm_close"
+    fn hide() -> u32 = "dm_hide"
+    fn front() = "dm_front"
+    fn buttons(mut out: [u8]) -> u64 = "dm_buttons"
+    fn shot(path: [u8], light: u32) -> u32 = "dm_shot"
+}
+
+struct Run { u: updater_window.Updates, needs: Vec<updater_window.Need> = [], bad: u64 = 0, dir: str = "" }
+
+/// What an app's loop does: it shows what there is, lets AppKit work, and takes what was pressed.
+fn turn(mut r: Run) needs { updater_window.Mac, Hand } {
+    r.u.show()
+    Hand.pump(120)
+    for e in updater_window.answers() { for n in r.u.take(e) { r.needs.push(n) } }
+    r.u.show()
+    Hand.pump(30)
+}
+
+fn hear(mut r: Run, e: updater.Event) needs { updater_window.Mac, Hand } { let _ = r.u.take(.Updater { event: e.clone() }); turn(mut r) }
+
+fn see(mut r: Run, step: str, wanted: str) needs { Hand, std.sys.Stdio } {
+    let b: Vec<u8> = Vec.filled(1000, 0u8)
+    let n = Hand.buttons(mut b)
+    let got = std.text.from_utf8_lossy(b[0..n])
+    if got != wanted { r.bad += 1; std.sys.Stdio.eprintln("$step: the window has \"$got\", not \"$wanted\"") }
+}
+
+fn press(mut r: Run, label: str) needs { updater_window.Mac, Hand, std.sys.Stdio } {
+    if Hand.press(label) == 0 { r.bad += 1; std.sys.Stdio.eprintln("there's no \"$label\" to press") }
+    turn(mut r)
+}
+
+fn needed(mut r: Run, step: str, wanted: updater_window.Need) needs { std.sys.Stdio } {
+    let got = std.mem.take(mut r.needs)
+    if got != [wanted] { r.bad += 1; std.sys.Stdio.eprintln("$step: the app has to $got, not $wanted") }
+}
+
+fn shot(mut r: Run, name: str) needs { Hand, std.sys.Stdio } {
+    if r.dir.is_empty() { return }
+    for light in 0..2 {
+        let path = "${r.dir}/$name-${if light == 1 { "light" } else { "dark" }}.png"
+        if Hand.shot(path, light.to_u32()) == 0 { r.bad += 1; std.sys.Stdio.eprintln("couldn't write $path") }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, updater_window.Mac, Hand } {
+        let args = std.os.args()
+        let r = Run { u: updater_window.Updates.new("App", "1.0.0"), dir: if args.is_empty() { "" } else { args[0].clone() } }
+        r.u.auto = .Some(false)
+        Hand.pump(50)
+        let version = "2.0.0"
+        let notes: Vec<updater.Note> = [updater.Note { version: "2.0.0", text: "### New\n- **Search** in every file, with `cmd F`\n- Opens twice as fast, also for a folder with so many files in it that the line about it has to wrap\n\n### Fixed\n- The size of the window is remembered" }, updater.Note { version: "1.1.0", text: "- Fixes a crash when a file is empty" }]
+        // Nobody asked, and the app isn't in front.
+        hear(mut r, .Found { version: version.clone(), notes: notes.clone(), size: 10 })
+        see(mut r, "found in the background", "")
+        Hand.front()
+        turn(mut r)
+        see(mut r, "found", "Automatically download updates in the future|Skip This Version|Remind Me Later|Install Update")
+        shot(mut r, "offer")
+        press(mut r, "Automatically download updates in the future")
+        needed(mut r, "the checkbox", .Auto { on: true })
+        press(mut r, "Remind Me Later")
+        needed(mut r, "later", .Send { order: .Later { wait_s: 86_400 } })
+        see(mut r, "later", "")
+        let _ = r.u.take(.Look)
+        turn(mut r)
+        see(mut r, "looking", "Cancel")
+        shot(mut r, "looking")
+        if Hand.hide() == 0 { r.bad += 1; std.sys.Stdio.eprintln("it can't be put in the Dock") }
+        see(mut r, "in the Dock", "")
+        let _ = r.u.take(.Look)
+        turn(mut r)
+        Hand.pump(900)
+        see(mut r, "back from the Dock", "Cancel")
+        hear(mut r, .Latest)
+        see(mut r, "up to date", "OK")
+        shot(mut r, "latest")
+        Hand.close()
+        turn(mut r)
+        see(mut r, "closed", "")
+        let _ = r.u.take(.Look)
+        hear(mut r, .Found { version: version.clone(), notes: notes.clone(), size: 10 })
+        press(mut r, "Install Update")
+        needed(mut r, "install", .Send { order: .Install })
+        hear(mut r, .Getting { got: 4_200_000, all: 10_000_000 })
+        see(mut r, "downloading", "Cancel")
+        shot(mut r, "getting")
+        hear(mut r, .Failed { error: .Network { why: "the connection was lost" } })
+        see(mut r, "failed", "Cancel|Try Again")
+        shot(mut r, "failed")
+        press(mut r, "Try Again")
+        needed(mut r, "again", .Send { order: .Install })
+        hear(mut r, .Ready { version })
+        see(mut r, "ready", "Install on Quit|Install and Relaunch")
+        shot(mut r, "ready")
+        press(mut r, "Install and Relaunch")
+        needed(mut r, "relaunch", .Restart)
+        see(mut r, "relaunch", "")
+        if r.bad == 0 { 0 } else { 1 }
+    }
+}

@@ -1,0 +1,208 @@
+/// An app's updates in a window of their own, the way Sparkle shows them. `updater` does the work.
+///
+/// An app keeps an [[Updates]] in its state, and passes what happens to [[Updates.take]], which says what the app has to
+/// do. After that it calls [[Updates.show]], which opens, changes or closes the window. What's pressed there comes from
+/// [[answers]]. The window is macOS's own, so the app doesn't have to be made with Blood's `ui`.
+namespace updater_window
+
+@derive(Copy, Eq, Show)
+priv enum Pane {
+    /// A new version, with its notes.
+    Offer
+    /// A small one: it's looking or downloading, it's ready, or there's something to know.
+    Status
+}
+
+/// How far an update is.
+@derive(Copy, Eq, Show)
+pub enum Stage { None, Found, Getting, Ready }
+
+/// What happens to the updates.
+@derive(Eq, Show)
+pub enum Event {
+    /// What `Updater.watch` says.
+    Updater { event: updater.Event }
+    /// The user wants to know if there's a later version: what "Check for Updates…" in the menu sends.
+    Look
+    /// Download what was found, or restart into what's ready.
+    Install
+    /// Don't offer this version again, unless the user looks.
+    Skip
+    /// Close the window. A download stops, an offer comes back tomorrow, and what's ready goes in place when the app quits.
+    Close
+    /// Whether updates are downloaded without asking.
+    Auto { on: bool }
+    /// Nothing: it only wakes the app's loop, which then asks for the [[answers]].
+    Wake
+    /// The app couldn't restart, or shouldn't now, and this is why.
+    Held { why: str }
+}
+
+/// What the app has to do.
+@derive(Copy, Eq, Show)
+pub enum Need {
+    /// Send it to `Updater.watch`.
+    Send { order: updater.Order }
+    /// Call `Updater.relaunch` and quit. If that can't be now, take an [[Event.Held]] that says why.
+    Restart
+    /// Remember it, and send `updater.Order.Change` with habits whose `installs` is this.
+    Auto { on: bool }
+}
+
+pub struct Updates {
+    /// The app's, as people know it.
+    pub name: str
+    /// The one that runs.
+    pub version: str
+    /// Whether the window is light or dark, when that's not up to the Mac.
+    pub light: Option<bool> = .None
+    /// Why this copy can't update itself, from `Updater.blocked`, or "".
+    pub stuck: str = ""
+    /// Whether updates are downloaded without asking: `Habits.installs`. The window only has a checkbox for it when it
+    /// isn't `.None`.
+    pub auto: Option<bool> = .None
+    priv pane: Option<Pane> = .None
+    priv stage: Stage = .None
+    /// The later version.
+    priv next: str = ""
+    priv notes: Vec<updater.Note> = []
+    priv got: u64 = 0
+    priv all: u64 = 0
+    /// The user asked, and there's no answer yet.
+    priv looking: bool = false
+    /// The user canceled a look that still goes on.
+    priv canceled: bool = false
+    /// The user asked for what the window shows, so it may come up over another app, and take the Return key.
+    priv asked: bool = false
+    /// How often the user asked.
+    priv looks: i64 = 0
+    /// What the small window says instead of how far the update is.
+    priv title: str = ""
+    priv text: str = ""
+    /// What "Try Again" does, if that could help.
+    priv again: Option<Event> = .None
+    /// What the window was told last.
+    priv shown: str = ""
+}
+
+const DAY_S: i64 = 24 * 3600
+
+pub fn Updates.new(name: str, version: str) -> Updates { Updates { name: name.clone(), version: version.clone() } }
+
+pub fn Updates.stage(u: Updates) -> Stage { u.stage }
+
+/// Whether the window is open.
+pub fn Updates.is_open(u: Updates) -> bool { u.pane is .Some(_) }
+
+/// Opens a window, or changes the one that's open.
+priv fn Updates.up(mut u: Updates, pane: Pane) {
+    u.pane = .Some(pane)
+    u.title = ""
+    u.text = ""
+    u.again = .None
+}
+
+priv fn Updates.say(mut u: Updates, title: str, text: str, move again: Option<Event>) {
+    u.up(.Status)
+    u.title = title.clone()
+    u.text = text.clone()
+    u.again = move again
+}
+
+/// Shows what there is about the later version.
+priv fn Updates.reveal(mut u: Updates) {
+    match u.stage {
+        .None => u.pane = .None
+        .Found => u.up(.Offer)
+        .Getting | .Ready => u.up(.Status)
+    }
+}
+
+/// Takes in what happened, and returns what the app has to do for it, in order.
+pub fn Updates.take(mut u: Updates, e: Event) -> Vec<Need> {
+    match e {
+        .Updater { event } => u.hear(event)
+        .Look => return u.look()
+        .Install => return u.install()
+        .Skip => if u.stage is .Found { u.forget(); return [.Send { order: .Skip }] }
+        .Close => return u.close()
+        .Auto { on } => if u.auto is .Some(_) { u.auto = .Some(on); return [.Auto { on }] }
+        .Wake => {}
+        .Held { why } => { u.asked = true; u.say("${u.name} can't restart now", why, .None) }
+    }
+    []
+}
+
+priv fn Updates.forget(mut u: Updates) { u.stage = .None; u.next = ""; u.notes = []; u.pane = .None }
+
+/// Takes the answer to what the user asked, and returns whether there was such a question.
+priv fn Updates.answer(mut u: Updates) -> bool { let was = u.looking; u.looking = false; u.canceled = false; was }
+
+/// Whether the window shows how far it is.
+fn Updates.works(u: Updates) -> bool { u.pane == Option.Some(Pane.Status) && u.title.is_empty() }
+
+priv fn Updates.hear(mut u: Updates, e: updater.Event) {
+    match e {
+        .Looking => {}
+        .News { news } => { u.asked = false; u.say("About the last update", news.say(), .None) }
+        .Latest => if u.answer() { u.forget(); u.say("You're up to date", "${u.name} ${u.version} is the newest version.", .None) }
+        .NeedsMacos { version, macos } => if u.answer() { u.forget(); u.say("This Mac can't run the new version", "${u.name} $version needs macOS $macos or later.", .None) }
+        .Found { version, notes, .. } => {
+            let was = u.looking
+            let hides = u.canceled
+            u.looking = false
+            u.canceled = false
+            u.stage = .Found
+            u.next = version.clone()
+            u.notes = notes.clone()
+            // When it's downloaded without asking, there's nothing to ask.
+            if was || !hides && u.auto != Option.Some(true) { u.asked = was; u.reveal() }
+        }
+        .Getting { got, all } => { u.stage = .Getting; u.got = got; u.all = all }
+        .Ready { version } => {
+            if u.next != version { u.next = version.clone(); u.notes = [] }
+            // Only somebody who waits for it has to know. It's installed when the app quits.
+            let waits = u.answer() || u.works()
+            u.stage = .Ready
+            if waits { u.reveal() }
+        }
+        .Failed { error } => {
+            let waits = u.answer() || u.works()
+            if u.stage is .Getting { u.stage = .Found }
+            if error is .Stopped || !waits { return }
+            u.say("The update didn't work", error.say(), .Some(if u.stage is .Found { .Install } else { .Look }))
+        }
+    }
+}
+
+priv fn Updates.look(mut u: Updates) -> Vec<Need> {
+    u.asked = true
+    u.looks += 1
+    if !u.stuck.is_empty() { let why = u.stuck.clone(); u.say("${u.name} can't update itself", why, .None); return [] }
+    // There's something already. It comes back if it was closed.
+    if !(u.stage is .None) { u.reveal(); return [] }
+    u.up(.Status)
+    if u.looking { return [] }
+    u.looking = true
+    u.canceled = false
+    [.Send { order: .Look }]
+}
+
+priv fn Updates.install(mut u: Updates) -> Vec<Need> {
+    match u.stage {
+        .Found => { u.stage = .Getting; u.got = 0; u.all = 0; u.asked = true; u.up(.Status); [.Send { order: .Install }] }
+        .Ready => { u.pane = .None; [.Restart] }
+        .None | .Getting => []
+    }
+}
+
+priv fn Updates.close(mut u: Updates) -> Vec<Need> {
+    let was = u.pane
+    let works = u.works()
+    u.pane = .None
+    // A look goes on, and what it finds is there the next time the user asks.
+    if u.looking { u.looking = false; u.canceled = true }
+    if was == Option.Some(Pane.Offer) { u.forget(); return [.Send { order: .Later { wait_s: DAY_S } }] }
+    if works && u.stage is .Getting { return [.Send { order: .Stop }] }
+    []
+}

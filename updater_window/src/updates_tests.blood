@@ -1,0 +1,134 @@
+namespace updater_window
+
+priv fn start() -> Updates { Updates.new("App", "1.0.0") }
+priv fn hear(e: updater.Event) -> Event { .Updater { event: e.clone() } }
+priv fn found() -> Event { hear(.Found { version: "2.0.0", notes: [updater.Note { version: "2.0.0", text: "- New" }], size: 10 }) }
+priv fn ready() -> Event { hear(.Ready { version: "2.0.0" }) }
+priv fn failed(error: updater.Error) -> Event { hear(.Failed { error: error.clone() }) }
+
+/// What the app has to do after all of these.
+priv fn go(mut u: Updates, all: Vec<Event>) -> Vec<Need> {
+    let out: Vec<Need> = []
+    for e in all { for n in u.take(e) { out.push(n) } }
+    out
+}
+
+priv fn title(u: Updates) -> str { if u.pane == Option.Some(Pane.Status) { u.said().0 } else { "" } }
+
+test "an update is offered, downloaded, and installed" {
+    let u = start()
+    assert go(mut u, [hear(.Looking)]) == [] && u.pane is .None
+    assert go(mut u, [found()]) == [] && u.pane == Option.Some(Pane.Offer)
+    assert go(mut u, [.Install]) == [Need.Send { order: .Install }]
+    let _ = go(mut u, [hear(.Getting { got: 4_200_000, all: 10_000_000 })])
+    assert title(u) == "Downloading App 2.0.0" && u.said().1 == "4.2 MB of 10.0 MB"
+    let _ = go(mut u, [ready()])
+    assert title(u) == "App 2.0.0 is ready to install"
+    assert go(mut u, [.Install]) == [Need.Restart] && u.pane is .None
+}
+
+test "looking always gets an answer" {
+    let u = start()
+    assert go(mut u, [.Look, .Look]) == [Need.Send { order: .Look }] && title(u) == "Checking for updates"
+    let _ = go(mut u, [hear(.Latest)])
+    assert title(u) == "You're up to date"
+    let _ = go(mut u, [.Close, .Look, hear(.NeedsMacos { version: "2.0.0", macos: "30.0" })])
+    assert title(u) == "This Mac can't run the new version"
+    let _ = go(mut u, [.Look, failed(.Network { why: "gone" })])
+    assert title(u) == "The update didn't work" && u.again == Option.Some(Event.Look)
+    let _ = go(mut u, [.Look, found()])
+    assert u.pane == Option.Some(Pane.Offer)
+    u.stuck = "It's a development build."
+    assert go(mut u, [.Look]) == [] && u.said().1 == "It's a development build."
+}
+
+test "a canceled look says nothing, but what it found is there the next time" {
+    let u = start()
+    let _ = go(mut u, [.Look, .Close, hear(.Latest)])
+    assert u.pane is .None
+    let _ = go(mut u, [.Look, .Close, failed(.Network { why: "gone" })])
+    assert u.pane is .None
+    let _ = go(mut u, [.Look, .Close, found()])
+    assert u.pane is .None
+    assert go(mut u, [.Look]) == [] && u.pane == Option.Some(Pane.Offer)
+}
+
+test "an offer can be put off or skipped, and a download stopped" {
+    let u = start()
+    assert go(mut u, [found(), .Close]) == [Need.Send { order: .Later { wait_s: 86_400 } }] && u.pane is .None && u.stage() is .None
+    assert go(mut u, [found(), .Skip]) == [Need.Send { order: .Skip }] && u.pane is .None
+    assert go(mut u, [found(), .Install, .Close]) == [Need.Send { order: .Install }, .Send { order: .Stop }]
+    let _ = go(mut u, [hear(.Getting { got: 5, all: 10 }), failed(.Stopped)])
+    assert u.pane is .None && u.stage() is .Found
+    assert go(mut u, [.Look]) == [] && u.pane == Option.Some(Pane.Offer)
+}
+
+test "a download that failed can be tried again" {
+    let u = start()
+    let _ = go(mut u, [found(), .Install, failed(.Network { why: "gone" })])
+    assert title(u) == "The update didn't work"
+    let .Some(e) = u.again.clone() else { assert false; return }
+    assert go(mut u, [e.clone()]) == [Need.Send { order: .Install }] && title(u) == "Downloading App 2.0.0"
+}
+
+test "what's ready waits for the app to quit, and can be asked for" {
+    let u = start()
+    let _ = go(mut u, [ready()])
+    assert u.pane is .None
+    let _ = go(mut u, [.Look])
+    assert title(u) == "App 2.0.0 is ready to install"
+    assert go(mut u, [.Close]) == [] && u.stage() is .Ready
+    let _ = go(mut u, [.Look, .Install, .Held { why: "Finish what you're writing first." }])
+    assert title(u) == "App can't restart now"
+    assert go(mut u, [.Close, .Look, .Install]) == [Need.Restart]
+}
+
+test "with automatic downloads, only somebody who asks sees a window" {
+    let u = start()
+    u.auto = .Some(true)
+    let _ = go(mut u, [found(), hear(.Getting { got: 1, all: 2 }), ready()])
+    assert u.pane is .None && u.stage() is .Ready
+    u = start()
+    assert go(mut u, [.Auto { on: true }]) == []
+    u.auto = .Some(false)
+    assert go(mut u, [found(), .Auto { on: true }]) == [Need.Auto { on: true }] && u.auto == Option.Some(true) && u.pane == Option.Some(Pane.Offer)
+}
+
+test "the Return key only answers what the user asked for" {
+    let u = start()
+    let _ = go(mut u, [found()])
+    assert !u.asked && !u.told().buttons[2].keys
+    let _ = go(mut u, [.Close, .Look, found()])
+    assert u.asked && u.told().buttons[2].keys
+}
+
+test "what went wrong while the app was closed is said" {
+    let u = start()
+    let _ = go(mut u, [hear(.News { news: .Undone { version: "2.0.0" } })])
+    assert title(u) == "About the last update" && !u.said().1.is_empty()
+}
+
+test "the window is told what it shows, and its buttons" {
+    let u = start()
+    assert u.told() == Told {}
+    u.auto = .Some(true)
+    u.light = .Some(true)
+    let _ = go(mut u, [.Look, found()])
+    let t = u.told()
+    assert t.kind == "offer" && t.look == "light" && t.auto == 1 && t.asked && t.notes.len() == 1
+    assert t.title == "A new version of App is available" && t.text.contains("2.0.0") && t.text.contains("1.0.0")
+    assert labels(t) == "Skip This Version | Remind Me Later | Install Update"
+    let _ = go(mut u, [.Install])
+    assert u.told().part == 0.0 && labels(u.told()) == "Cancel"
+    let _ = go(mut u, [ready()])
+    assert u.told().part == NO_BAR && labels(u.told()) == "Install on Quit | Install and Relaunch"
+}
+
+priv fn labels(t: Told) -> str { let all: Vec<str> = []; for b in t.buttons { all.push(b.label.clone()) }; std.text.join(all, " | ") }
+
+test "each button says what it's for" {
+    let u = start()
+    let _ = go(mut u, [.Look, failed(.Network { why: "gone" })])
+    for b in u.told().buttons { assert event_of(b.answer) is .Some(_) }
+    assert event_of(0) is .None && event_of(4) == Option.Some(Event.Auto { on: true })
+}

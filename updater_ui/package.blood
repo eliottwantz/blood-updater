@@ -1,7 +1,7 @@
 /// What an app shows about its updates: a toast, and the notes of a new version.
 Package {
     name: "updater_ui"
-    version: "0.4.3"
+    version: "0.5.0"
     src: "src"
     caps: [.Fs, .Process, .Env, .Clock, .Stdio]
     deps: [
